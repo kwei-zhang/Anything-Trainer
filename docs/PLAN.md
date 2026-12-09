@@ -51,8 +51,8 @@ Licenses of anything bundled must be checked before it ships.
 | Provider | API used | Notes |
 |---|---|---|
 | Anthropic (Claude) | Messages API | Default suggestion: `claude-opus-5-5` |
-| OpenAI | Responses API | |
-| Google Gemini | Gemini API | |
+| OpenAI | Responses API | Default suggestion: `gpt-6.2-astra`. |
+| Google Gemini | Gemini API | Default suggestion: `gemini-4-argon`. Effort is sent as `thinkingConfig.thinkingLevel`. |
 | DeepSeek | Chat Completions | Default suggestion: `deepseek-v4-pro`. Its own entry, because thinking mode needs each reply's `reasoning_content` sent back with tool calls, which a generic endpoint drops. |
 | OpenAI-compatible endpoint | Chat Completions | Covers OpenRouter, Groq, Azure OpenAI, and local servers such as Ollama and LM Studio. The user enters the base URL. |
 
@@ -68,7 +68,7 @@ Each provider is called through its own native API, not through another provider
 
 ### Choosing a model
 
-- Settings lists the models each provider reports, with a free-text field for any other model id.
+- Settings offers a model dropdown: suggested current models for each provider (kept in `at-agent/src/catalog.rs`, checked against the providers' docs in December 2026), then the models the provider itself reports, then "Other model id…" for anything else. The Effort menu lists only the levels the chosen model accepts.
 - A model must support tool calling. The app runs a short tool-call self-test when a model is selected and refuses models that fail it.
 - Models are tagged by how well they handled the agent test set (see Verification). The UI warns that small local models are likely to struggle with the scan route.
 - Users can pick a separate, cheaper model for light tasks such as naming cheats, while the main model runs the hunt.
@@ -127,7 +127,7 @@ The deny list always wins over other evidence.
 - `find_writers` attaches the Windows debugger for the length of one watch, sets a hardware write breakpoint (DR0 to DR3) on every thread, and decodes the instruction before each hit with `iced-x86`. 64-bit games only for now.
 - `make_signature` grows a pattern one instruction at a time until it matches once in its module, with relative addresses and absolute pointers wildcarded.
 - Saved trainers are JSON files in the app's data folder, one per game, with `aob_patch` cheats only. A cheat is checked against the game's current bytes before it is saved and every time it is loaded.
-- Settings lists the provider's models with free text for any other id, saves the key to Windows Credential Manager, and runs the tool-call self-test before a model is used. Model tags from the agent test set and a second, cheaper model for light tasks are not built yet.
+- Settings offers each provider's models in a dropdown with "Other model id…" for anything else, saves the key to Windows Credential Manager, and runs the tool-call self-test before a model is used. Model tags from the agent test set and a second, cheaper model for light tasks are not built yet.
 
 **Trainer profile:** a JSON file with the game identity (name, Steam app id, exe hash, engine) and a list of cheats. Each cheat has one declarative implementation type: `aob_patch`, `code_hook`, `pointer_path`, `unity_field` or `ue_property`. Profiles contain no free-form scripts, which keeps them auditable and keeps the guard in control.
 

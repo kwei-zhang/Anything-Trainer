@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use at_agent::catalog::ModelInfo;
 use at_agent::llm::{BoxFuture, ProviderKind};
 use at_agent::providers::{self, ProviderConfig};
 use at_agent::tools::{Emitter, GameAccess, GameInfo};
@@ -26,7 +27,6 @@ use crate::trainer::{EntryView, Live, TrainerState};
 
 type Res<T> = Result<T, String>;
 
-const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// Longest wait for a model test.
 const TEST_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -113,6 +113,10 @@ pub struct ProviderView {
     needs_key: bool,
     default_base_url: &'static str,
     default_model: &'static str,
+    /// Suggested models, each with the effort levels it accepts.
+    models: &'static [ModelInfo],
+    /// Effort levels for models that aren't suggested.
+    efforts: &'static [&'static str],
 }
 
 #[derive(Serialize)]
@@ -138,6 +142,8 @@ fn settings_view(state: &AiState) -> SettingsView {
                 needs_key: kind.needs_key(),
                 default_base_url: kind.default_base_url(),
                 default_model: kind.default_model(),
+                models: kind.models(),
+                efforts: kind.efforts(""),
             })
             .collect(),
         key_store: if cfg!(windows) {
@@ -160,10 +166,15 @@ fn clean(mut config: ProviderConfig) -> Res<ProviderConfig> {
         return Err("The address must start with https:// or http://.".into());
     }
     config.effort = config.effort.filter(|e| !e.is_empty());
+    let allowed = config.kind.efforts(&config.model);
     if let Some(e) = &config.effort
-        && !EFFORTS.contains(&e.as_str())
+        && !allowed.contains(&e.as_str())
     {
-        return Err(format!("Effort must be one of {}.", EFFORTS.join(", ")));
+        return Err(if allowed.is_empty() {
+            format!("{} has no effort setting.", config.model)
+        } else {
+            format!("{} takes effort {}.", config.model, allowed.join(", "))
+        });
     }
     Ok(config)
 }

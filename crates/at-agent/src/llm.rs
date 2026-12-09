@@ -67,15 +67,6 @@ impl ProviderKind {
         }
     }
 
-    /// The model suggested when none is chosen yet.
-    pub fn default_model(self) -> &'static str {
-        match self {
-            ProviderKind::Anthropic => "claude-opus-5-5",
-            ProviderKind::DeepSeek => "deepseek-v4-pro",
-            ProviderKind::OpenAi | ProviderKind::Gemini | ProviderKind::Compatible => "",
-        }
-    }
-
     /// Whether the provider needs an API key (local servers usually don't).
     pub fn needs_key(self) -> bool {
         !matches!(self, ProviderKind::Compatible)

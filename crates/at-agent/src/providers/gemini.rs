@@ -52,7 +52,7 @@ pub(crate) fn schema(v: &Value) -> Value {
     }
 }
 
-pub(crate) fn body(req: &ChatRequest<'_>) -> Value {
+pub(crate) fn body(req: &ChatRequest<'_>, config: &ProviderConfig) -> Value {
     let decls: Vec<Value> = req
         .tools
         .iter()
@@ -65,6 +65,11 @@ pub(crate) fn body(req: &ChatRequest<'_>) -> Value {
     });
     if !decls.is_empty() {
         body["tools"] = json!([{"functionDeclarations": decls}]);
+    }
+    // Gemini 3 and later take a thinking level, named in upper case.
+    if let Some(effort) = config.effort.as_deref().filter(|e| !e.is_empty()) {
+        body["generationConfig"]["thinkingConfig"] =
+            json!({"thinkingLevel": effort.to_uppercase()});
     }
     body
 }
@@ -273,7 +278,7 @@ impl LlmProvider for Gemini {
             );
             let resp = self
                 .http
-                .post(&url, &headers(&self.key)?, &body(&req))
+                .post(&url, &headers(&self.key)?, &body(&req, &self.config))
                 .await?;
             let mut acc = Accumulator::default();
             read_sse(resp, |ev| acc.on_event(&ev, on_text)).await?;
@@ -365,12 +370,26 @@ data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name"
     #[test]
     fn request_body_converts_schema_and_roles() {
         let (msgs, tools) = conversation(ProviderKind::Gemini);
-        let b = body(&ChatRequest {
+        let req = ChatRequest {
             system: "sys",
             messages: &msgs,
             tools: &tools,
             max_tokens: 8000,
-        });
+        };
+        let plain = body(
+            &req,
+            &ProviderConfig::new(ProviderKind::Gemini, "gemini-4-argon"),
+        );
+        assert!(plain["generationConfig"].get("thinkingConfig").is_none());
+        let b = body(
+            &req,
+            &ProviderConfig::new(ProviderKind::Gemini, "gemini-4-neon").with_effort("xhigh"),
+        );
+        assert_eq!(
+            b["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "XHIGH"
+        );
+        assert_eq!(b["generationConfig"]["maxOutputTokens"], 8000);
         let decl = &b["tools"][0]["functionDeclarations"][0];
         assert_eq!(decl["parameters"]["type"], "OBJECT");
         assert_eq!(

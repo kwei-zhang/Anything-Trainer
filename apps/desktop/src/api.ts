@@ -416,6 +416,10 @@ export interface ProviderView {
   needsKey: boolean;
   defaultBaseUrl: string;
   defaultModel: string;
+  /** Suggested models, each with the effort levels it accepts. */
+  models: ModelInfo[];
+  /** Effort levels for models that aren't suggested. */
+  efforts: string[];
 }
 
 export interface AiSettings {
@@ -424,7 +428,16 @@ export interface AiSettings {
   keyStore: string;
 }
 
-export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+export interface ModelInfo {
+  id: string;
+  label: string;
+  efforts: string[];
+}
+
+/** Effort levels a model accepts: its own if suggested, else the provider's usual ones. */
+export function effortsFor(p: ProviderView, model: string): string[] {
+  return p.models.find((m) => m.id === model)?.efforts ?? p.efforts;
+}
 
 export interface AgentView {
   provider: string;
@@ -672,10 +685,51 @@ const mock = (() => {
 // ---------- Browser-preview AI: settings in memory and a scripted hunt ----------
 
 const aiMock = (() => {
+  // Mirrors at_agent::catalog.
+  const CLAUDE = ["low", "medium", "high", "xhigh", "max"];
+  const GPT = ["low", "medium", "high"];
+  const DEEPSEEK = ["low", "high", "max"];
+  const CATALOG: Record<ProviderKind, [ModelInfo[], string[]]> = {
+    anthropic: [
+      [
+        { id: "claude-opus-5-5", label: "Claude Opus 5.5", efforts: CLAUDE },
+        { id: "claude-fable-5-2", label: "Claude Fable 5.2", efforts: CLAUDE },
+        { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", efforts: CLAUDE },
+        { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", efforts: [] },
+      ],
+      CLAUDE,
+    ],
+    openAi: [
+      [
+        { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", efforts: GPT },
+        { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", efforts: GPT },
+        { id: "gpt-6.1-terra", label: "GPT-6.1 Terra", efforts: GPT },
+        { id: "gpt-6-luna", label: "GPT-6 Luna", efforts: GPT },
+      ],
+      GPT,
+    ],
+    gemini: [
+      [
+        { id: "gemini-4-argon", label: "Gemini 4 Argon", efforts: GPT },
+        { id: "gemini-4-carbon", label: "Gemini 4 Carbon", efforts: GPT },
+        { id: "gemini-4-neon", label: "Gemini 4 Neon", efforts: [...GPT, "xhigh"] },
+        { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", efforts: [...GPT, "xhigh"] },
+      ],
+      GPT,
+    ],
+    deepSeek: [
+      [
+        { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro", efforts: DEEPSEEK },
+        { id: "deepseek-flash", label: "DeepSeek V4.1 Flash", efforts: DEEPSEEK },
+      ],
+      DEEPSEEK,
+    ],
+    compatible: [[], []],
+  };
   const LABELS: Record<ProviderKind, [string, string, string, boolean]> = {
     anthropic: ["Anthropic", "https://api.anthropic.com/v1", "claude-opus-5-5", true],
-    openAi: ["OpenAI", "https://api.openai.com/v1", "", true],
-    gemini: ["Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "", true],
+    openAi: ["OpenAI", "https://api.openai.com/v1", "gpt-6.2-astra", true],
+    gemini: ["Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-4-argon", true],
     deepSeek: ["DeepSeek", "https://api.deepseek.com", "deepseek-v4-pro", true],
     compatible: ["OpenAI-compatible endpoint", "http://localhost:11434/v1", "", false],
   };
@@ -696,6 +750,8 @@ const aiMock = (() => {
       needsKey: LABELS[kind][3],
       defaultBaseUrl: LABELS[kind][1],
       defaultModel: LABELS[kind][2],
+      models: CATALOG[kind][0],
+      efforts: CATALOG[kind][1],
     })),
   });
   const needKey = (c: ProviderConfig) => {
@@ -819,9 +875,9 @@ const aiMock = (() => {
       needKey(c);
       await wait(400);
       return {
-        anthropic: ["claude-fable-5-2", "claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"],
-        openAi: ["gpt-5", "gpt-5-mini", "o4-mini"],
-        gemini: ["gemini-2.5-flash", "gemini-2.5-pro"],
+        anthropic: ["claude-fable-5-2", "claude-haiku-5-5", "claude-opus-4-8", "claude-opus-5-5", "claude-sonnet-5-5"],
+        openAi: ["gpt-5.6-sol", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"],
+        gemini: ["gemini-3.5-flash", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"],
         deepSeek: ["deepseek-flash", "deepseek-v4-pro"],
         compatible: ["llama3.1:8b", "qwen2.5-coder:14b"],
       }[c.kind];

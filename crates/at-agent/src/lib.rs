@@ -11,6 +11,7 @@
 //! that the PvP guard allowed and the app attached to.
 
 pub mod agent;
+pub mod catalog;
 pub mod http;
 pub mod llm;
 pub mod prompt;
