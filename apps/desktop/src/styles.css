@@ -405,6 +405,96 @@ h1.title-only {
   font-weight: 600;
 }
 
+/* Games page: result */
+
+.callout {
+  margin-top: 16px;
+}
+
+.game-head {
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+
+.game-name {
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.badge {
+  flex: none;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  --tone: var(--accent-text);
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 16%, transparent);
+}
+
+.badge.allowed,
+.reason-icon.allowed {
+  --tone: var(--green);
+}
+
+.badge.offline,
+.reason-icon.offline {
+  --tone: var(--orange);
+}
+
+.badge.blocked,
+.reason-icon.blocked {
+  --tone: var(--red);
+}
+
+.reasons {
+  border-top: 1px solid var(--separator);
+}
+
+.reason {
+  gap: 10px;
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+
+.reason-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 16px;
+  --tone: var(--label-secondary);
+  color: var(--tone);
+}
+
+.fact-wide {
+  align-items: flex-start;
+}
+
+.fact-wide dt {
+  flex: none;
+  width: 120px;
+}
+
+.fact-wide dd {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* About page */
 
 .fact {

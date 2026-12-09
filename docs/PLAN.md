@@ -1,6 +1,6 @@
 # Anything-Trainer: project plan
 
-Status: Phase 0 (scaffold) is built. Later phases are not implemented yet.
+Status: Phase 0 (scaffold) and Phase 1 (guard and detection) are built. Later phases are not implemented yet.
 
 ## Goal
 
@@ -25,7 +25,7 @@ Several open-source projects already connect an LLM to Cheat Engine (cheatengine
 | `goblin` (Rust) | Read `.exe`/`.dll` headers to fingerprint games | Core dependency |
 | Steam store `appdetails` API | Game categories: Single-player, Online PvP, MMO, co-op | PvP guard, cached |
 | AreWeAntiCheatYet dataset | Which games ship which anti-cheat | PvP guard, bundled snapshot |
-| PCGamingWiki API | Second source for multiplayer and anti-cheat data | PvP guard fallback |
+| PCGamingWiki API | Second source for multiplayer and anti-cheat data | PvP guard fallback (not used yet) |
 | Cpp2IL / Il2CppDumper, ILSpy, dnlib (.NET) | Recover class, field and method names from Unity games | Phase 4, via a small bundled helper program |
 | Dumper-7, UE4SS | Reference for reading Unreal Engine's built-in reflection data | Phase 5 |
 | Frida | Alternative hooking backend | Evaluate in Phase 4 |
@@ -94,8 +94,8 @@ The guard is ordinary code with fixed rules. The AI's opinion is never what unlo
 
 | Verdict | When | Effect |
 |---|---|---|
-| Blocked | On the deny list, or MMO, or has online PvP with no single-player mode, or unidentified with anti-cheat files present | Nothing runs. The AI never sees the game. |
-| Offline-only | Has a single-player mode plus any online mode or any anti-cheat | Works only while the anti-cheat is not loaded and the offline lock is on |
+| Blocked | On the deny list, or MMO, or online multiplayer (PvP or co-op) with no single-player mode, or anti-cheat present when the game is unidentified or no single-player mode can be confirmed | Nothing runs. The AI never sees the game. |
+| Offline-only | Has a single-player mode plus any online mode, Valve Anti-Cheat or other anti-cheat; or, without store data, ships an online networking library | Works only while the anti-cheat is not loaded and the offline lock is on |
 | Allowed | No online modes and no anti-cheat | Works normally |
 
 The deny list always wins over other evidence.
@@ -106,7 +106,7 @@ The deny list always wins over other evidence.
 2. Inside the memory engine: opening a process requires a `GuardToken` that only the guard can create, so no code path (including AI tool calls) can touch a blocked game.
 3. At profile load: profiles are tied to the game's identity and the verdict is re-evaluated on every attach.
 4. A watchdog while attached: if an anti-cheat module or service appears, all cheats are reverted and the app detaches.
-5. Offline lock for Offline-only games: for the length of the session the app adds a Windows Firewall rule blocking the game's outbound traffic, removed on detach. This needs one administrator prompt. Phase 1 must validate that it cuts existing connections; the fallback is refusing to attach while the game holds non-local connections.
+5. Offline lock for Offline-only games: for the length of the session the app adds a Windows Firewall rule blocking the game's outbound traffic, removed on detach. This needs one administrator prompt. Whether the rule cuts existing connections is validated on Windows in Phase 2, when attaching exists; the fallback is refusing to attach while the game holds non-local connections.
 
 **Never built:** anti-cheat bypass or hiding, kernel drivers, network packet tampering, aimbot / ESP / wallhack-style features, edits to paid or server-stored currencies.
 
@@ -137,7 +137,7 @@ crates/at-agent/           provider trait and adapters (anthropic, openai, gemin
 apps/desktop/              Tauri app: src-tauri/ (commands) and src/ (React UI)
 tools/dummy-game/          small test game with health, gold, ammo and pointer chains
 tools/unity-helper/        .NET helper for Unity metadata (Phase 4)
-data/                      anti-cheat signatures, deny list, Steam category map
+data/                      anti-cheat signatures and dataset, deny list, online-library markers
 .github/workflows/ci.yml   Windows build, tests, installer artifact
 ```
 
@@ -176,7 +176,7 @@ Work starts with Phases 0 to 2, with a stop at the end of each phase to try the 
 - Providers' safety systems may decline some reverse-engineering steps. The app reports this instead of failing silently, and the user can switch model or provider.
 - Agent quality varies widely between models. Small local models will often fail the scan route; the app warns about this rather than blocking them.
 - Each provider's API changes over time. Adapters are isolated so one can be fixed without touching the agent loop.
-- Steam category ids and the anti-cheat dataset path must be confirmed against live data in Phase 1.
+- Steam category ids (1 Multi-player, 2 Single-player, 8 VAC, 20 MMO, 36 Online PvP, 38 Online Co-op, 47 LAN PvP, 49 PvP) and the anti-cheat dataset (`games.json` at the root of the AreWeAntiCheatYet repo, MIT) were confirmed against live data in Phase 1. Steam can change category ids without notice; the live test in `at-core` (`cargo test -p at-core -- --ignored`) catches that.
 - The code is open source, so a fork could remove the guard. Official builds will not produce PvP cheats, and profiles are useless outside the app's runtime.
 
 ## References

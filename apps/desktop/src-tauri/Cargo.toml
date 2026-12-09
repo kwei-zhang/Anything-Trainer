@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 at-core.workspace = true
 at-mem.workspace = true
+tauri-plugin-dialog = "2.8.4"
 
 [lints]
 workspace = true

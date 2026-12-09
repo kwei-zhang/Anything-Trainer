@@ -2,7 +2,7 @@
 
 A Windows app that uses an AI agent to build trainers (infinite health, money, ammo and so on) for single-player PC games. You point it at a game folder; it refuses games with online PvP and works on mixed games only while they are offline with their anti-cheat not running. You choose the AI provider: Anthropic, OpenAI, Google Gemini, or any OpenAI-compatible endpoint, including local models.
 
-**Status:** Phase 0 of 7 (scaffold). The app shell, the test game and Windows CI exist; nothing can attach to a game yet. See [docs/PLAN.md](docs/PLAN.md) for the full plan and roadmap.
+**Status:** Phase 1 of 7 (guard and detection). Pick a game folder and the app identifies the game (Steam, Epic, GOG or the executable), detects its engine and shows the PvP guard's verdict with its reasons. Nothing can attach to a game yet. See [docs/PLAN.md](docs/PLAN.md) for the full plan and roadmap.
 
 ## Repository layout
 
@@ -14,7 +14,7 @@ A Windows app that uses an AI agent to build trainers (infinite health, money, a
 | `crates/at-agent` | LLM provider adapters and the agent loop |
 | `apps/desktop` | Tauri 2 desktop app: React UI in `src/`, Rust side in `src-tauri/` |
 | `tools/dummy-game` | Small stand-in game used to test the trainer end to end |
-| `data` | Anti-cheat signatures, deny list and Steam category map |
+| `data` | Guard reference data: anti-cheat signatures and dataset, deny list, online-library markers (see [data/README.md](data/README.md)) |
 | `docs/PLAN.md` | Project plan |
 
 ## Development

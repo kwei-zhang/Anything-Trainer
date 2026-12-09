@@ -1,0 +1,15 @@
+{
+  "about": "Networking libraries that show a game has online play. Used when store data is unavailable. Names are matched against files in the game folder and, for Unity IL2CPP games, against assembly names in global-metadata.dat.",
+  "markers": [
+    { "name": "Epic Online Services", "files": ["EOSSDK-Win64-Shipping.dll", "EOSSDK-Win32-Shipping.dll"] },
+    { "name": "Photon", "files": ["Photon3Unity3D.dll", "PhotonUnityNetworking.dll", "PhotonRealtime.dll", "Fusion.Runtime.dll"] },
+    { "name": "Mirror", "files": ["Mirror.dll"] },
+    { "name": "FishNet", "files": ["FishNet.Runtime.dll"] },
+    { "name": "Unity Netcode", "files": ["Unity.Netcode.Runtime.dll", "Unity.Services.Relay.dll", "Unity.Services.Lobbies.dll"] },
+    { "name": "PlayFab", "files": ["PlayFabSDK.dll", "PlayFab.dll"] },
+    { "name": "Nakama", "files": ["Nakama.dll"] },
+    { "name": "Riptide", "files": ["RiptideNetworking.dll", "Riptide.dll"] },
+    { "name": "Lidgren", "files": ["Lidgren.Network.dll"] },
+    { "name": "GameNetworkingSockets", "files": ["GameNetworkingSockets.dll", "steamnetworkingsockets.dll"] }
+  ]
+}
