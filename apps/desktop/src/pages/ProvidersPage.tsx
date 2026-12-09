@@ -6,8 +6,9 @@ const DETAILS: Record<ProviderKind, { detail: string; icon: IconName; effort: bo
   anthropic: { detail: "Claude models through the Messages API", icon: "cloud", effort: true },
   openAi: { detail: "GPT and o-series models through the Responses API", icon: "cloud", effort: true },
   gemini: { detail: "Gemini models through the Gemini API", icon: "cloud", effort: false },
+  deepSeek: { detail: "DeepSeek models through its Chat Completions API", icon: "cloud", effort: true },
   compatible: {
-    detail: "OpenRouter, Groq, DeepSeek, Azure OpenAI, or Ollama and LM Studio on this PC",
+    detail: "OpenRouter, Groq, Azure OpenAI, or Ollama and LM Studio on this PC",
     icon: "computer",
     effort: false,
   },

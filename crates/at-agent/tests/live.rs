@@ -57,6 +57,18 @@ async fn gemini_calls_tools() {
 }
 
 #[tokio::test]
+#[ignore = "calls the DeepSeek API"]
+async fn deepseek_calls_tools() {
+    check(
+        ProviderKind::DeepSeek,
+        "DEEPSEEK_API_KEY",
+        "DEEPSEEK_MODEL",
+        "deepseek-v4-pro",
+    )
+    .await;
+}
+
+#[tokio::test]
 #[ignore = "needs a local OpenAI-compatible server, such as Ollama"]
 async fn local_endpoint_calls_tools() {
     if std::env::var("COMPATIBLE_MODEL").is_err() {

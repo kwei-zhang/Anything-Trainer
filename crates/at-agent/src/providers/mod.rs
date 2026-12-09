@@ -88,7 +88,9 @@ pub fn build(
         ProviderKind::Anthropic => Arc::new(anthropic::Anthropic { http, config, key }),
         ProviderKind::OpenAi => Arc::new(openai::OpenAi { http, config, key }),
         ProviderKind::Gemini => Arc::new(gemini::Gemini { http, config, key }),
-        ProviderKind::Compatible => Arc::new(compatible::Compatible { http, config, key }),
+        ProviderKind::DeepSeek | ProviderKind::Compatible => {
+            Arc::new(compatible::Compatible { http, config, key })
+        }
     })
 }
 
@@ -101,7 +103,7 @@ pub async fn list_models(
     let http = Http::new();
     let mut models = match config.kind {
         ProviderKind::Anthropic => anthropic::list_models(&http, config, &key).await?,
-        ProviderKind::OpenAi | ProviderKind::Compatible => {
+        ProviderKind::OpenAi | ProviderKind::DeepSeek | ProviderKind::Compatible => {
             openai::list_models(&http, config, &key).await?
         }
         ProviderKind::Gemini => gemini::list_models(&http, config, &key).await?,
@@ -190,6 +192,7 @@ pub(crate) mod tests {
             ProviderKind::Gemini => json!({"role": "model", "parts": [
                 {"functionCall": {"name": "scan_start", "args": {"value_type": "i32"}}, "thoughtSignature": "sig"}
             ]}),
+            ProviderKind::DeepSeek => json!({"reasoning_content": "I should scan."}),
             ProviderKind::Compatible => Value::Null,
         }
     }

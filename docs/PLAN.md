@@ -53,7 +53,8 @@ Licenses of anything bundled must be checked before it ships.
 | Anthropic (Claude) | Messages API | Default suggestion: `claude-opus-5-5` |
 | OpenAI | Responses API | |
 | Google Gemini | Gemini API | |
-| OpenAI-compatible endpoint | Chat Completions | Covers OpenRouter, Groq, DeepSeek, Azure OpenAI, and local servers such as Ollama and LM Studio. The user enters the base URL. |
+| DeepSeek | Chat Completions | Default suggestion: `deepseek-v4-pro`. Its own entry, because thinking mode needs each reply's `reasoning_content` sent back with tool calls, which a generic endpoint drops. |
+| OpenAI-compatible endpoint | Chat Completions | Covers OpenRouter, Groq, Azure OpenAI, and local servers such as Ollama and LM Studio. The user enters the base URL. |
 
 Each provider is called through its own native API, not through another provider's compatibility layer, so provider-specific features keep working. The fourth row is the catch-all for anything else.
 
@@ -167,7 +168,7 @@ Work starts with Phases 0 to 2, with a stop at the end of each phase to try the 
 
 - **On macOS:** `cargo test` for `at-core` (guard rule tables, fixture game folders, scanner on byte buffers, signature matching, profile round-trip); `cargo check --target x86_64-pc-windows-msvc` for the Windows-only crates; the UI previewed in a browser against a mocked backend. Requires Rust and Node.js with npm.
 - **GitHub Actions (Windows runner):** full test suite including integration tests that launch `dummy-game`, attach, scan for a known value, patch it, confirm the effect from the game's output, and confirm the revert. Guard tests use a fake game folder containing `EasyAntiCheat/` and expect attach to be refused. The job uploads the installer.
-- **Agent tests:** recorded responses from each provider replayed through its adapter and the loop, so tests cost nothing. Adapter tests check that tool schemas, tool calls, tool results and stop reasons translate correctly in both directions. One live smoke test per provider runs only when that provider's key is set (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`), plus one against a local Ollama if it is running.
+- **Agent tests:** recorded responses from each provider replayed through its adapter and the loop, so tests cost nothing. Adapter tests check that tool schemas, tool calls, tool results and stop reasons translate correctly in both directions. One live smoke test per provider runs only when that provider's key is set (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`), plus one against a local Ollama if it is running.
 - **Agent test set:** `dummy-game` hunts (find gold, find health, patch the writer) run against each candidate model to score how well it handles the agent. The scores feed the model tags in Settings.
 - **On a Windows PC:** install the CI-built installer (WebView2 is already on Windows 10/11).
   - Phase 1: point it at a PvP title (expect Blocked), a single-player title (Allowed) and a mixed title (Offline-only).

@@ -1,6 +1,10 @@
-//! Any OpenAI-compatible Chat Completions endpoint (`POST /chat/completions`,
-//! streamed): OpenRouter, Groq, DeepSeek, Azure OpenAI, and local servers
-//! such as Ollama and LM Studio.
+//! Chat Completions (`POST /chat/completions`, streamed), for any
+//! OpenAI-compatible endpoint (OpenRouter, Groq, Azure OpenAI, and local
+//! servers such as Ollama and LM Studio) and for DeepSeek.
+//!
+//! DeepSeek in thinking mode requires each assistant message's
+//! `reasoning_content` to be sent back on every later request that has
+//! tools, so for DeepSeek it is kept in the message's raw form and replayed.
 
 use serde_json::{Value, json};
 
@@ -8,8 +12,8 @@ use super::ProviderConfig;
 use super::openai::{arguments, bearer};
 use crate::http::{Http, SseEvent, read_sse};
 use crate::llm::{
-    BoxFuture, ChatRequest, ChatResponse, LlmError, LlmProvider, Message, Part, ProviderKind, Role,
-    Stop, TextSink, Usage, parse_arguments,
+    BoxFuture, ChatRequest, ChatResponse, LlmError, LlmProvider, Message, Part, ProviderKind, Raw,
+    Role, Stop, TextSink, Usage, parse_arguments,
 };
 
 pub struct Compatible {
@@ -31,6 +35,13 @@ pub(crate) fn body(req: &ChatRequest<'_>, config: &ProviderConfig) -> Value {
                     })
                     .collect();
                 let mut msg = json!({"role": "assistant", "content": if text.is_empty() { Value::Null } else { Value::String(text) }});
+                if let Some(r) = m
+                    .raw_for(config.kind)
+                    .and_then(|raw| raw.get("reasoning_content"))
+                    .filter(|r| r.is_string())
+                {
+                    msg["reasoning_content"] = r.clone();
+                }
                 if !calls.is_empty() {
                     msg["tool_calls"] = Value::Array(calls);
                 }
@@ -67,6 +78,12 @@ pub(crate) fn body(req: &ChatRequest<'_>, config: &ProviderConfig) -> Value {
     if !tools.is_empty() {
         body["tools"] = Value::Array(tools);
     }
+    if config.kind == ProviderKind::DeepSeek {
+        body["stream_options"] = json!({"include_usage": true});
+        if let Some(effort) = config.effort.as_deref().filter(|e| !e.is_empty()) {
+            body["reasoning_effort"] = json!(effort);
+        }
+    }
     body
 }
 
@@ -78,9 +95,10 @@ struct CallBuf {
     args_value: Option<Value>,
 }
 
-#[derive(Default)]
 pub(crate) struct Accumulator {
+    kind: ProviderKind,
     text: String,
+    reasoning: String,
     calls: Vec<CallBuf>,
     finish: Option<String>,
     usage: Usage,
@@ -88,6 +106,18 @@ pub(crate) struct Accumulator {
 }
 
 impl Accumulator {
+    pub(crate) fn new(kind: ProviderKind) -> Self {
+        Accumulator {
+            kind,
+            text: String::new(),
+            reasoning: String::new(),
+            calls: Vec::new(),
+            finish: None,
+            usage: Usage::default(),
+            seen: false,
+        }
+    }
+
     pub(crate) fn on_event(
         &mut self,
         ev: &SseEvent,
@@ -118,6 +148,9 @@ impl Accumulator {
             self.text.push_str(t);
             on_text(t);
         }
+        if let Some(r) = d["reasoning_content"].as_str() {
+            self.reasoning.push_str(r);
+        }
         for (i, c) in d["tool_calls"].as_array().into_iter().flatten().enumerate() {
             let index = c["index"].as_u64().map_or(i, |n| n as usize);
             while self.calls.len() <= index {
@@ -146,6 +179,15 @@ impl Accumulator {
             self.usage.output_tokens = u
                 .get("completion_tokens")
                 .and_then(Value::as_u64)
+                .unwrap_or(0);
+            self.usage.cached_tokens = u
+                .get("prompt_cache_hit_tokens")
+                .and_then(Value::as_u64)
+                .or_else(|| {
+                    u.get("prompt_tokens_details")?
+                        .get("cached_tokens")?
+                        .as_u64()
+                })
                 .unwrap_or(0);
         }
         Ok(true)
@@ -190,7 +232,10 @@ impl Accumulator {
             message: Message {
                 role: Role::Assistant,
                 parts,
-                raw: None,
+                raw: (self.kind == ProviderKind::DeepSeek).then(|| Raw {
+                    provider: ProviderKind::DeepSeek,
+                    value: json!({"reasoning_content": self.reasoning}),
+                }),
             },
             stop,
             usage: self.usage,
@@ -200,7 +245,7 @@ impl Accumulator {
 
 impl LlmProvider for Compatible {
     fn kind(&self) -> ProviderKind {
-        ProviderKind::Compatible
+        self.config.kind
     }
 
     fn model(&self) -> &str {
@@ -218,7 +263,7 @@ impl LlmProvider for Compatible {
                 .http
                 .post(&url, &bearer(&self.key)?, &body(&req, &self.config))
                 .await?;
-            let mut acc = Accumulator::default();
+            let mut acc = Accumulator::new(self.config.kind);
             read_sse(resp, |ev| acc.on_event(&ev, on_text)).await?;
             acc.finish()
         })
@@ -246,7 +291,7 @@ data: [DONE]
 "#;
 
     fn replay(stream: &str) -> Result<ChatResponse, LlmError> {
-        let mut acc = Accumulator::default();
+        let mut acc = Accumulator::new(ProviderKind::Compatible);
         for ev in SseParser::default().feed(stream.as_bytes()) {
             if !acc.on_event(&ev, &|_| {})? {
                 break;
@@ -278,6 +323,57 @@ data: [DONE]
         assert_eq!(calls[0].2["value_type"], "f32");
         let cut = "data: {\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":\"length\"}]}\n\n";
         assert_eq!(replay(cut).unwrap().stop, Stop::MaxTokens);
+    }
+
+    const DEEPSEEK: &str = r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"Gold is "}}],"usage":null}
+
+data: {"choices":[{"index":0,"delta":{"reasoning_content":"an i32."}}],"usage":null}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_0_ab","type":"function","function":{"name":"scan_start","arguments":"{\"value_type\":\"i32\"}"}}]}}],"usage":null}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":900,"completion_tokens":40,"prompt_cache_hit_tokens":768,"prompt_cache_miss_tokens":132}}
+
+data: [DONE]
+
+"#;
+
+    #[test]
+    fn deepseek_keeps_reasoning_for_replay() {
+        let mut acc = Accumulator::new(ProviderKind::DeepSeek);
+        for ev in SseParser::default().feed(DEEPSEEK.as_bytes()) {
+            if !acc.on_event(&ev, &|_| {}).unwrap() {
+                break;
+            }
+        }
+        let r = acc.finish().unwrap();
+        assert_eq!(r.stop, Stop::ToolUse);
+        assert_eq!(r.message.text(), "");
+        assert_eq!(r.usage.cached_tokens, 768);
+        let raw = r.message.raw_for(ProviderKind::DeepSeek).unwrap();
+        assert_eq!(raw["reasoning_content"], "Gold is an i32.");
+    }
+
+    #[test]
+    fn deepseek_body_sends_reasoning_back() {
+        let config =
+            ProviderConfig::new(ProviderKind::DeepSeek, "deepseek-v4-pro").with_effort("max");
+        let (msgs, tools) = conversation(ProviderKind::DeepSeek);
+        let b = body(
+            &ChatRequest {
+                system: "sys",
+                messages: &msgs,
+                tools: &tools,
+                max_tokens: 4000,
+            },
+            &config,
+        );
+        assert_eq!(b["stream_options"]["include_usage"], true);
+        assert_eq!(b["reasoning_effort"], "max");
+        let m = b["messages"].as_array().unwrap();
+        assert_eq!(m[2]["reasoning_content"], "I should scan.");
+        assert_eq!(m[2]["tool_calls"][0]["id"], "call_1");
+        // A reply from another provider has no reasoning to send.
+        assert!(m[4].get("reasoning_content").is_none());
     }
 
     #[test]

@@ -21,15 +21,18 @@ pub enum ProviderKind {
     Anthropic,
     OpenAi,
     Gemini,
+    /// DeepSeek, through its Chat Completions API.
+    DeepSeek,
     /// Any OpenAI-compatible Chat Completions endpoint.
     Compatible,
 }
 
 impl ProviderKind {
-    pub const ALL: [ProviderKind; 4] = [
+    pub const ALL: [ProviderKind; 5] = [
         ProviderKind::Anthropic,
         ProviderKind::OpenAi,
         ProviderKind::Gemini,
+        ProviderKind::DeepSeek,
         ProviderKind::Compatible,
     ];
 
@@ -38,6 +41,7 @@ impl ProviderKind {
             ProviderKind::Anthropic => "Anthropic",
             ProviderKind::OpenAi => "OpenAI",
             ProviderKind::Gemini => "Google Gemini",
+            ProviderKind::DeepSeek => "DeepSeek",
             ProviderKind::Compatible => "OpenAI-compatible endpoint",
         }
     }
@@ -48,6 +52,7 @@ impl ProviderKind {
             ProviderKind::Anthropic => "anthropic",
             ProviderKind::OpenAi => "openai",
             ProviderKind::Gemini => "gemini",
+            ProviderKind::DeepSeek => "deepseek",
             ProviderKind::Compatible => "compatible",
         }
     }
@@ -57,6 +62,7 @@ impl ProviderKind {
             ProviderKind::Anthropic => "https://api.anthropic.com/v1",
             ProviderKind::OpenAi => "https://api.openai.com/v1",
             ProviderKind::Gemini => "https://generativelanguage.googleapis.com/v1beta",
+            ProviderKind::DeepSeek => "https://api.deepseek.com",
             ProviderKind::Compatible => "http://localhost:11434/v1",
         }
     }
@@ -65,6 +71,7 @@ impl ProviderKind {
     pub fn default_model(self) -> &'static str {
         match self {
             ProviderKind::Anthropic => "claude-opus-5-5",
+            ProviderKind::DeepSeek => "deepseek-v4-pro",
             ProviderKind::OpenAi | ProviderKind::Gemini | ProviderKind::Compatible => "",
         }
     }

@@ -399,7 +399,7 @@ export async function onEvent<T>(name: string, handler: (payload: T) => void): P
 
 // ---------- AI providers, the trainer builder and saved trainers (src-tauri/src/ai.rs) ----------
 
-export type ProviderKind = "anthropic" | "openAi" | "gemini" | "compatible";
+export type ProviderKind = "anthropic" | "openAi" | "gemini" | "deepSeek" | "compatible";
 
 export interface ProviderConfig {
   kind: ProviderKind;
@@ -676,6 +676,7 @@ const aiMock = (() => {
     anthropic: ["Anthropic", "https://api.anthropic.com/v1", "claude-opus-5-5", true],
     openAi: ["OpenAI", "https://api.openai.com/v1", "", true],
     gemini: ["Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "", true],
+    deepSeek: ["DeepSeek", "https://api.deepseek.com", "deepseek-v4-pro", true],
     compatible: ["OpenAI-compatible endpoint", "http://localhost:11434/v1", "", false],
   };
   const kinds = Object.keys(LABELS) as ProviderKind[];
@@ -821,6 +822,7 @@ const aiMock = (() => {
         anthropic: ["claude-fable-5-2", "claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"],
         openAi: ["gpt-5", "gpt-5-mini", "o4-mini"],
         gemini: ["gemini-2.5-flash", "gemini-2.5-pro"],
+        deepSeek: ["deepseek-flash", "deepseek-v4-pro"],
         compatible: ["llama3.1:8b", "qwen2.5-coder:14b"],
       }[c.kind];
     },
