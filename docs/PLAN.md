@@ -95,7 +95,7 @@ The guard is ordinary code with fixed rules. The AI's opinion is never what unlo
 | Verdict | When | Effect |
 |---|---|---|
 | Blocked | On the deny list, or MMO, or online multiplayer (PvP or co-op) with no single-player mode, or anti-cheat present when the game is unidentified or no single-player mode can be confirmed | Nothing runs. The AI never sees the game. |
-| Offline-only | Has a single-player mode plus any online mode, Valve Anti-Cheat or other anti-cheat; or, without store data, ships an online networking library | Works only while the anti-cheat is not loaded and the offline lock is on |
+| Offline-only | Has a single-player mode plus any online mode, Valve Anti-Cheat or other anti-cheat; or, without store data, ships an online networking library | Works only while the anti-cheat is not running and the game has no internet connections |
 | Allowed | No online modes and no anti-cheat | Works normally |
 
 The deny list always wins over other evidence.
@@ -106,7 +106,7 @@ The deny list always wins over other evidence.
 2. Inside the memory engine: opening a process requires a `GuardToken` that only the guard can create, so no code path (including AI tool calls) can touch a blocked game.
 3. At profile load: profiles are tied to the game's identity and the verdict is re-evaluated on every attach.
 4. A watchdog while attached: if an anti-cheat module or service appears, all cheats are reverted and the app detaches.
-5. Offline lock for Offline-only games: for the length of the session the app adds a Windows Firewall rule blocking the game's outbound traffic, removed on detach. This needs one administrator prompt. Whether the rule cuts existing connections is validated on Windows in Phase 2, when attaching exists; the fallback is refusing to attach while the game holds non-local connections.
+5. Offline lock for Offline-only games. Enforcement is the watchdog: attaching is refused, and an attached session ends, while the game holds any non-loopback TCP connection (checked every second). To make that easy to satisfy, the Trainer page offers a Windows Firewall rule blocking the game's outbound traffic, which the user turns on and off (one administrator prompt each). The rule stays until turned off, because a rule added mid-session does not reliably drop connections the game already holds: turn it on, then restart the game. To validate on Windows: with the rule on, the game's online features fail and attach succeeds; with it off and the game online, attach is refused.
 
 **Never built:** anti-cheat bypass or hiding, kernel drivers, network packet tampering, aimbot / ESP / wallhack-style features, edits to paid or server-stored currencies.
 

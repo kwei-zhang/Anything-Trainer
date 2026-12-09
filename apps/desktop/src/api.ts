@@ -248,3 +248,301 @@ const MOCK_REPORTS: GameReport[] = [
     },
   },
 ];
+
+// ---------- Trainer (mirrors src-tauri/src/trainer.rs) ----------
+
+export type ValueType = "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64";
+
+export const VALUE_TYPES: { id: ValueType; label: string }[] = [
+  { id: "i32", label: "Int32" },
+  { id: "u32", label: "UInt32" },
+  { id: "f32", label: "Float" },
+  { id: "f64", label: "Double" },
+  { id: "i64", label: "Int64" },
+  { id: "u64", label: "UInt64" },
+  { id: "i16", label: "Int16" },
+  { id: "u16", label: "UInt16" },
+  { id: "i8", label: "Int8" },
+  { id: "u8", label: "UInt8" },
+];
+
+export type Condition =
+  | { kind: "exact"; value: string }
+  | { kind: "between"; min: string; max: string }
+  | { kind: "unknown" }
+  | { kind: "increased" }
+  | { kind: "decreased" }
+  | { kind: "changed" }
+  | { kind: "unchanged" }
+  | { kind: "increasedBy"; value: string }
+  | { kind: "decreasedBy"; value: string };
+
+export interface ProcessInfo {
+  pid: number;
+  name: string;
+  path: string;
+}
+
+export interface SessionView {
+  pid: number;
+  name: string;
+  path: string;
+  arch: string;
+  game: string;
+  verdict: Verdict;
+  root: string;
+}
+
+export interface ScanView {
+  count: number;
+  scans: number;
+  snapshot: boolean;
+  valueType: ValueType;
+}
+
+export interface ScanRow {
+  address: string;
+  location: string;
+  value: string | null;
+  previous: string;
+}
+
+export interface EntryView {
+  id: number;
+  label: string;
+  address: string;
+  location: string;
+  kind: "value" | "patch";
+  valueType: ValueType | null;
+  bytes: string | null;
+  active: boolean;
+  hotkey: string | null;
+  current: string | null;
+}
+
+export interface MatchView {
+  address: string;
+  location: string;
+}
+
+export interface SessionEnded {
+  reason: { kind: string };
+  message: string;
+}
+
+function call<T>(command: string, args: Record<string, unknown>, mock: () => T | Promise<T>): Promise<T> {
+  if (!inDesktopApp) {
+    try {
+      return Promise.resolve(mock());
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+  return invoke<T>(command, args);
+}
+
+export const trainer = {
+  processes: (root: string) =>
+    call<ProcessInfo[]>("list_game_processes", { root }, () => mock.processes(root)),
+  attach: (root: string, pid: number) =>
+    call<SessionView>("attach_to_process", { root, pid }, () => mock.attach(root, pid)),
+  detach: () => call<string[]>("detach_session", {}, () => mock.detach()),
+  session: () => call<SessionView | null>("session_state", {}, () => mock.session),
+  scanFirst: (valueType: ValueType, condition: Condition) =>
+    call<ScanView>("scan_first", { options: { valueType }, condition }, () => mock.scanFirst(valueType, condition)),
+  scanNext: (condition: Condition) => call<ScanView>("scan_next", { condition }, () => mock.scanNext(condition)),
+  scanReset: () => call<void>("scan_reset", {}, () => mock.scanReset()),
+  scanResults: (offset: number, limit: number) =>
+    call<ScanRow[]>("scan_results", { offset, limit }, () => mock.scanResults(offset, limit)),
+  writeValue: (address: string, valueType: ValueType, value: string) =>
+    call<void>("write_value", { address, valueType, value }, () => mock.write(address, value)),
+  readBytes: (address: string, len: number) =>
+    call<string>("read_bytes", { address, len }, () => mock.readBytes(len)),
+  table: () => call<EntryView[]>("table_list", {}, () => mock.tableView()),
+  addValue: (label: string, address: string, valueType: ValueType) =>
+    call<EntryView[]>("table_add_value", { label, address, valueType }, () => mock.add(label, address, "value", valueType, null)),
+  addPatch: (label: string, address: string, bytes: string) =>
+    call<EntryView[]>("table_add_patch", { label, address, bytes }, () => mock.add(label, address, "patch", null, bytes)),
+  rename: (id: number, label: string) =>
+    call<EntryView[]>("table_rename", { id, label }, () => mock.update(id, (e) => (e.label = label))),
+  remove: (id: number) => call<EntryView[]>("table_remove", { id }, () => mock.remove(id)),
+  setActive: (id: number, active: boolean) =>
+    call<EntryView[]>("table_set_active", { id, active }, () => mock.update(id, (e) => (e.active = active))),
+  setHotkey: (id: number, hotkey: string | null) =>
+    call<EntryView[]>("table_set_hotkey", { id, hotkey }, () => mock.update(id, (e) => (e.hotkey = hotkey))),
+  modules: () => call<string[]>("list_modules", {}, () => mock.modules()),
+  patternScan: (pattern: string, module: string | null) =>
+    call<MatchView[]>("pattern_scan", { pattern, module }, () => mock.patternScan(pattern)),
+  offlineLock: (exe: string) => call<boolean>("offline_lock_status", { exe }, () => mock.locked),
+  setOfflineLock: (exe: string, locked: boolean) =>
+    call<boolean>("set_offline_lock", { exe, locked }, () => (mock.locked = locked)),
+};
+
+/** Subscribe to a backend event. Returns an unsubscribe function. */
+export async function onEvent<T>(name: string, handler: (payload: T) => void): Promise<() => void> {
+  if (!inDesktopApp) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<T>(name, (e) => handler(e.payload));
+}
+
+// ---------- Browser-preview trainer: a tiny fake game ----------
+
+const mock = (() => {
+  const hex = (n: number) => "0x" + n.toString(16).toUpperCase();
+  const memory = new Map<number, number>([
+    [0x1e4a2c40, 500],
+    [0x1e4a2c44, 3],
+    [0x1e4a2d10, 100],
+    [0x1e4a3000, 500],
+    [0x2a01b200, 30],
+  ]);
+  let hits: { addr: number; prev: number }[] | null = null;
+  let scans = 0;
+  let table: EntryView[] = [];
+  let nextId = 1;
+  const state = {
+    session: null as SessionView | null,
+    locked: false,
+  };
+  const matches = (c: Condition, v: number, prev: number) => {
+    const n = (s: string) => Number(s);
+    switch (c.kind) {
+      case "exact":
+        return v === n(c.value);
+      case "between":
+        return v >= n(c.min) && v <= n(c.max);
+      case "unknown":
+        return true;
+      case "increased":
+        return v > prev;
+      case "decreased":
+        return v < prev;
+      case "changed":
+        return v !== prev;
+      case "unchanged":
+        return v === prev;
+      case "increasedBy":
+        return v - prev === n(c.value);
+      case "decreasedBy":
+        return prev - v === n(c.value);
+    }
+  };
+  const need = () => {
+    if (!state.session) throw "Not attached to a game.";
+  };
+  const view = (): ScanView => ({ count: hits?.length ?? 0, scans, snapshot: false, valueType: "i32" });
+  return {
+    get session() {
+      return state.session;
+    },
+    get locked() {
+      return state.locked;
+    },
+    set locked(v: boolean) {
+      state.locked = v;
+    },
+    processes(root: string): ProcessInfo[] {
+      const report = MOCK_REPORTS.find((r) => r.identity.root === root);
+      const exeName = (report?.identity.mainExe ?? "Game.exe").split("/").pop()!;
+      return [{ pid: 4242, name: exeName, path: `${root}\\${exeName}` }];
+    },
+    attach(root: string, pid: number): SessionView {
+      const report = MOCK_REPORTS.find((r) => r.identity.root === root);
+      if (!report || report.assessment.verdict === "blocked") throw "The guard blocked this game.";
+      state.session = {
+        pid,
+        name: this.processes(root)[0].name,
+        path: this.processes(root)[0].path,
+        arch: "x64",
+        game: report.identity.name,
+        verdict: report.assessment.verdict,
+        root,
+      };
+      return state.session;
+    },
+    detach(): string[] {
+      state.session = null;
+      hits = null;
+      table = [];
+      return [];
+    },
+    scanFirst(_t: ValueType, c: Condition): ScanView {
+      need();
+      if (["increased", "decreased", "changed", "unchanged", "increasedBy", "decreasedBy"].includes(c.kind))
+        throw "A first scan needs a value.";
+      hits = [...memory].filter(([, v]) => matches(c, v, v)).map(([addr, v]) => ({ addr, prev: v }));
+      scans = 1;
+      // Pretend the game spent some gold since.
+      memory.set(0x1e4a2c40, (memory.get(0x1e4a2c40) ?? 0) + 7);
+      return view();
+    },
+    scanNext(c: Condition): ScanView {
+      need();
+      if (!hits) throw "Run a first scan before a next scan.";
+      hits = hits
+        .filter((h) => matches(c, memory.get(h.addr) ?? 0, h.prev))
+        .map((h) => ({ addr: h.addr, prev: memory.get(h.addr) ?? 0 }));
+      scans++;
+      return view();
+    },
+    scanReset() {
+      hits = null;
+      scans = 0;
+    },
+    scanResults(offset: number, limit: number): ScanRow[] {
+      return (hits ?? []).slice(offset, offset + limit).map((h) => ({
+        address: hex(h.addr),
+        location: hex(h.addr),
+        value: String(memory.get(h.addr) ?? 0),
+        previous: String(h.prev),
+      }));
+    },
+    write(address: string, value: string) {
+      need();
+      memory.set(parseInt(address, 16), Number(value));
+    },
+    readBytes(len: number) {
+      return ["29", "C8", "89", "01", "C3", "90", "90", "90"].slice(0, len).join(" ");
+    },
+    tableView(): EntryView[] {
+      return table.map((e) => ({
+        ...e,
+        current: e.kind === "value" ? String(memory.get(parseInt(e.address, 16)) ?? 0) : e.active ? e.bytes : "29 C8",
+      }));
+    },
+    add(label: string, address: string, kind: "value" | "patch", valueType: ValueType | null, bytes: string | null) {
+      need();
+      const id = nextId++;
+      table.push({
+        id,
+        label: label.trim() || `Entry ${id}`,
+        address: hex(parseInt(address, 16)),
+        location: kind === "patch" ? "Game.exe+0x1A2B30" : hex(parseInt(address, 16)),
+        kind,
+        valueType,
+        bytes,
+        active: false,
+        hotkey: null,
+        current: null,
+      });
+      return this.tableView();
+    },
+    update(id: number, f: (e: EntryView) => void) {
+      const e = table.find((x) => x.id === id);
+      if (e) f(e);
+      return this.tableView();
+    },
+    remove(id: number) {
+      table = table.filter((e) => e.id !== id);
+      return this.tableView();
+    },
+    modules: () => ["Game.exe", "UnityPlayer.dll", "GameAssembly.dll", "KERNEL32.DLL"],
+    patternScan(pattern: string): MatchView[] {
+      if (!pattern.trim()) throw "Enter a pattern, like 48 8B 05 ?? ?? ?? ??.";
+      return [
+        { address: "0x7FF6A01A2B30", location: "Game.exe+0x1A2B30" },
+        { address: "0x7FF6A01C0410", location: "Game.exe+0x1C0410" },
+      ];
+    },
+  };
+})();

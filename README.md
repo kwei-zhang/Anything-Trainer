@@ -2,7 +2,7 @@
 
 A Windows app that uses an AI agent to build trainers (infinite health, money, ammo and so on) for single-player PC games. You point it at a game folder; it refuses games with online PvP and works on mixed games only while they are offline with their anti-cheat not running. You choose the AI provider: Anthropic, OpenAI, Google Gemini, or any OpenAI-compatible endpoint, including local models.
 
-**Status:** Phase 1 of 7 (guard and detection). Pick a game folder and the app identifies the game (Steam, Epic, GOG or the executable), detects its engine and shows the PvP guard's verdict with its reasons. Nothing can attach to a game yet. See [docs/PLAN.md](docs/PLAN.md) for the full plan and roadmap.
+**Status:** Phase 2 of 7 (memory engine and runtime). Check a game folder, then attach to the running game from the Trainer page: scan for values, edit and freeze them, find code by byte pattern, apply patches that are undone on detach, and toggle entries with global hotkeys. Attaching re-runs the PvP guard, and a watchdog detaches if an anti-cheat starts or an Offline-only game goes online. AI-built trainers arrive in Phase 3. See [docs/PLAN.md](docs/PLAN.md) for the full plan and roadmap.
 
 ## Repository layout
 

@@ -1,24 +1,31 @@
 //! Platform-neutral core of Anything-Trainer.
 //!
-//! Phase 1 contents: game identification ([`identify`]), engine detection
-//! ([`engine`]) and the PvP guard ([`guard`]), fed by a single walk over the
-//! game folder ([`scan`]) and the bundled reference data ([`data`]). Nothing
-//! here touches a live process, so all of it is testable on any OS.
+//! Game identification ([`identify`]), engine detection ([`engine`]) and the
+//! PvP guard ([`guard`]), fed by one walk over the game folder ([`scan`]) and
+//! the bundled reference data ([`data`]); and the memory tools that work on
+//! any [`memory::MemorySource`]: value scans ([`scanner`]), byte patterns
+//! ([`pattern`]) and the patch journal ([`patch`]). Nothing here touches a
+//! live process, so all of it is testable on any OS.
 
 pub mod data;
 pub mod engine;
 pub mod guard;
 pub mod identify;
+pub mod memory;
+pub mod patch;
+pub mod pattern;
 pub mod pe;
 pub mod scan;
+pub mod scanner;
 pub mod steam;
+pub mod value;
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use engine::EngineInfo;
-use guard::{Assessment, LocalEvidence};
+use guard::{Assessment, GuardToken, LocalEvidence};
 use identify::GameIdentity;
 use steam::{SteamClient, SteamLookup};
 
@@ -82,6 +89,29 @@ pub async fn assess(findings: FolderFindings, steam: &SteamClient) -> GameReport
         steam: lookup,
         assessment,
     }
+}
+
+/// Check `folder` again from scratch and, unless the game is blocked, issue
+/// the token that attaching requires. Every attach goes through here, so a
+/// verdict is never reused from an earlier check.
+pub async fn authorize(
+    folder: &Path,
+    epic_manifest_dir: Option<&Path>,
+    steam: &SteamClient,
+) -> Result<(GameReport, Option<GuardToken>), String> {
+    let folder = folder.to_path_buf();
+    let epic = epic_manifest_dir.map(Path::to_path_buf);
+    // The walk is blocking I/O; keep it off the async executor.
+    let findings = std::thread::spawn(move || inspect_folder(&folder, epic.as_deref()))
+        .join()
+        .map_err(|_| "The folder check stopped unexpectedly.".to_string())??;
+    let report = assess(findings, steam).await;
+    let token = GuardToken::issue(
+        &report.findings.identity,
+        &report.findings.local,
+        &report.assessment,
+    );
+    Ok((report, token))
 }
 
 #[cfg(test)]

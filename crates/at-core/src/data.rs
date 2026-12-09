@@ -11,6 +11,9 @@ pub struct AntiCheatSignature {
     pub kernel: bool,
     pub dirs: Vec<String>,
     pub files: Vec<String>,
+    /// The anti-cheat's own process names.
+    #[serde(default)]
+    pub processes: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

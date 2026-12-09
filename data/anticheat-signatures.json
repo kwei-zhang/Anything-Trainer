@@ -1,22 +1,251 @@
 {
-  "about": "Files and folders that show an anti-cheat ships with a game. Names are matched case-insensitively anywhere in the game folder (up to the scan depth). kernel: true marks drivers that run below the game, used almost only by online games.",
+  "about": "Files and folders that show an anti-cheat ships with a game. Names are matched case-insensitively anywhere in the game folder (up to the scan depth). kernel: true marks drivers that run below the game, used almost only by online games. processes: names of the anti-cheat's own processes; while one of them runs, the trainer stays detached from games that ship this anti-cheat.",
   "anticheats": [
-    { "name": "Easy Anti-Cheat", "kernel": true, "dirs": ["EasyAntiCheat", "EasyAntiCheat_EOS"], "files": ["EasyAntiCheat_x64.dll", "EasyAntiCheat_x86.dll", "EasyAntiCheat_EOS_Setup.exe", "EasyAntiCheat_Setup.exe", "EasyAntiCheat_EOS.sys", "start_protected_game.exe"] },
-    { "name": "BattlEye", "kernel": true, "dirs": ["BattlEye"], "files": ["BEService.exe", "BEService_x64.exe", "BEClient.dll", "BEClient_x64.dll", "BEDaisy.sys"] },
-    { "name": "EA anticheat", "kernel": true, "dirs": ["EAAntiCheat"], "files": ["EAAntiCheat.GameServiceLauncher.exe", "EAAntiCheat.Installer.exe", "EAAntiCheat.GameServiceLauncher.dll"] },
-    { "name": "PunkBuster", "kernel": false, "dirs": [], "files": ["pbcl.dll", "pbsv.dll", "PnkBstrA.exe", "PnkBstrB.exe", "pbsvc.exe"] },
-    { "name": "nProtect GameGuard", "kernel": true, "dirs": ["GameGuard"], "files": ["GameMon.des", "GameMon64.des", "GameGuard.des"] },
-    { "name": "XIGNCODE3", "kernel": true, "dirs": ["XIGNCODE"], "files": ["x3.xem", "xxd-0.xem", "xhunter1.sys"] },
-    { "name": "Vanguard", "kernel": true, "dirs": ["Riot Vanguard"], "files": ["vgk.sys", "vgc.exe"] },
-    { "name": "Anti-Cheat Expert", "kernel": true, "dirs": ["AntiCheatExpert"], "files": ["ACE-BASE.sys", "SGuard64.exe", "SGuardSvc64.exe"] },
-    { "name": "miHoYo Protect", "kernel": true, "dirs": [], "files": ["mhyprot2.sys", "mhyprot3.sys", "mhypbase.dll", "HoYoKProtect.sys"] },
-    { "name": "Denuvo Anti-Cheat", "kernel": true, "dirs": [], "files": ["denuvo-anti-cheat.sys", "denuvo-anti-cheat-update-service.exe"] },
-    { "name": "EQU8", "kernel": true, "dirs": ["equ8"], "files": ["equ8_conf.json"] },
-    { "name": "Nexon Game Security", "kernel": true, "dirs": ["BlackCipher"], "files": ["BlackCipher64.aes", "BlackCipher.aes"] },
-    { "name": "X-Trap", "kernel": true, "dirs": ["XTrap"], "files": ["XTrapVa.dll", "XTrap.xt"] },
-    { "name": "AhnLab HackShield", "kernel": true, "dirs": ["HShield"], "files": ["EhSvc.dll", "HSUpdate.exe"] },
-    { "name": "TenProtect", "kernel": true, "dirs": ["TenProtect"], "files": ["TP3Helper.exe"] },
-    { "name": "NEAC Protect", "kernel": true, "dirs": [], "files": ["NeacSafe64.sys"] },
-    { "name": "FACEIT", "kernel": true, "dirs": [], "files": ["faceit.sys", "faceitclient.exe"] }
+    {
+      "name": "Easy Anti-Cheat",
+      "kernel": true,
+      "dirs": [
+        "EasyAntiCheat",
+        "EasyAntiCheat_EOS"
+      ],
+      "files": [
+        "EasyAntiCheat_x64.dll",
+        "EasyAntiCheat_x86.dll",
+        "EasyAntiCheat_EOS_Setup.exe",
+        "EasyAntiCheat_Setup.exe",
+        "EasyAntiCheat_EOS.sys",
+        "start_protected_game.exe"
+      ],
+      "processes": [
+        "EasyAntiCheat.exe",
+        "EasyAntiCheat_EOS.exe",
+        "start_protected_game.exe"
+      ]
+    },
+    {
+      "name": "BattlEye",
+      "kernel": true,
+      "dirs": [
+        "BattlEye"
+      ],
+      "files": [
+        "BEService.exe",
+        "BEService_x64.exe",
+        "BEClient.dll",
+        "BEClient_x64.dll",
+        "BEDaisy.sys"
+      ],
+      "processes": [
+        "BEService.exe",
+        "BEService_x64.exe"
+      ]
+    },
+    {
+      "name": "EA anticheat",
+      "kernel": true,
+      "dirs": [
+        "EAAntiCheat"
+      ],
+      "files": [
+        "EAAntiCheat.GameServiceLauncher.exe",
+        "EAAntiCheat.Installer.exe",
+        "EAAntiCheat.GameServiceLauncher.dll"
+      ],
+      "processes": [
+        "EAAntiCheat.GameService.exe",
+        "EAAntiCheat.GameServiceLauncher.exe"
+      ]
+    },
+    {
+      "name": "PunkBuster",
+      "kernel": false,
+      "dirs": [],
+      "files": [
+        "pbcl.dll",
+        "pbsv.dll",
+        "PnkBstrA.exe",
+        "PnkBstrB.exe",
+        "pbsvc.exe"
+      ],
+      "processes": [
+        "PnkBstrA.exe",
+        "PnkBstrB.exe"
+      ]
+    },
+    {
+      "name": "nProtect GameGuard",
+      "kernel": true,
+      "dirs": [
+        "GameGuard"
+      ],
+      "files": [
+        "GameMon.des",
+        "GameMon64.des",
+        "GameGuard.des"
+      ],
+      "processes": [
+        "GameMon.des",
+        "GameMon64.des"
+      ]
+    },
+    {
+      "name": "XIGNCODE3",
+      "kernel": true,
+      "dirs": [
+        "XIGNCODE"
+      ],
+      "files": [
+        "x3.xem",
+        "xxd-0.xem",
+        "xhunter1.sys"
+      ],
+      "processes": [
+        "xxd-0.xem",
+        "xcoronahost.xem"
+      ]
+    },
+    {
+      "name": "Vanguard",
+      "kernel": true,
+      "dirs": [
+        "Riot Vanguard"
+      ],
+      "files": [
+        "vgk.sys",
+        "vgc.exe"
+      ],
+      "processes": [
+        "vgc.exe",
+        "vgtray.exe"
+      ]
+    },
+    {
+      "name": "Anti-Cheat Expert",
+      "kernel": true,
+      "dirs": [
+        "AntiCheatExpert"
+      ],
+      "files": [
+        "ACE-BASE.sys",
+        "SGuard64.exe",
+        "SGuardSvc64.exe"
+      ],
+      "processes": [
+        "SGuard64.exe",
+        "SGuardSvc64.exe",
+        "ACE-Tray.exe"
+      ]
+    },
+    {
+      "name": "miHoYo Protect",
+      "kernel": true,
+      "dirs": [],
+      "files": [
+        "mhyprot2.sys",
+        "mhyprot3.sys",
+        "mhypbase.dll",
+        "HoYoKProtect.sys"
+      ],
+      "processes": []
+    },
+    {
+      "name": "Denuvo Anti-Cheat",
+      "kernel": true,
+      "dirs": [],
+      "files": [
+        "denuvo-anti-cheat.sys",
+        "denuvo-anti-cheat-update-service.exe"
+      ],
+      "processes": [
+        "denuvo-anti-cheat-update-service.exe"
+      ]
+    },
+    {
+      "name": "EQU8",
+      "kernel": true,
+      "dirs": [
+        "equ8"
+      ],
+      "files": [
+        "equ8_conf.json"
+      ],
+      "processes": []
+    },
+    {
+      "name": "Nexon Game Security",
+      "kernel": true,
+      "dirs": [
+        "BlackCipher"
+      ],
+      "files": [
+        "BlackCipher64.aes",
+        "BlackCipher.aes"
+      ],
+      "processes": [
+        "BlackCipher64.aes",
+        "BlackCipher.aes"
+      ]
+    },
+    {
+      "name": "X-Trap",
+      "kernel": true,
+      "dirs": [
+        "XTrap"
+      ],
+      "files": [
+        "XTrapVa.dll",
+        "XTrap.xt"
+      ],
+      "processes": []
+    },
+    {
+      "name": "AhnLab HackShield",
+      "kernel": true,
+      "dirs": [
+        "HShield"
+      ],
+      "files": [
+        "EhSvc.dll",
+        "HSUpdate.exe"
+      ],
+      "processes": [
+        "HSUpdate.exe"
+      ]
+    },
+    {
+      "name": "TenProtect",
+      "kernel": true,
+      "dirs": [
+        "TenProtect"
+      ],
+      "files": [
+        "TP3Helper.exe"
+      ],
+      "processes": [
+        "TP3Helper.exe"
+      ]
+    },
+    {
+      "name": "NEAC Protect",
+      "kernel": true,
+      "dirs": [],
+      "files": [
+        "NeacSafe64.sys"
+      ],
+      "processes": []
+    },
+    {
+      "name": "FACEIT",
+      "kernel": true,
+      "dirs": [],
+      "files": [
+        "faceit.sys",
+        "faceitclient.exe"
+      ],
+      "processes": [
+        "faceitservice.exe",
+        "faceitclient.exe"
+      ]
+    }
   ]
 }
