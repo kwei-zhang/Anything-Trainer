@@ -10,7 +10,7 @@ const PHASES = [
   "Unreal route",
   "Hardening and reach",
 ];
-const CURRENT_PHASE = 0;
+const CURRENT_PHASE = 1;
 
 export default function AboutPage() {
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -54,7 +54,9 @@ export default function AboutPage() {
             <li key={name} className={current ? "row phase current" : "row phase"}>
               <span className="phase-num">{i}</span>
               <span className="phase-name">{name}</span>
-              <span className="chip">{current ? "Current" : "Planned"}</span>
+              <span className="chip">
+                {current ? "Current" : i < CURRENT_PHASE ? "Done" : "Planned"}
+              </span>
             </li>
           );
         })}
