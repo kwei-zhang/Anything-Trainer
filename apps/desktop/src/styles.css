@@ -1,0 +1,473 @@
+/*
+ * Styling follows Apple's Human Interface Guidelines as summarized by
+ * github.com/dickwu/apple-design-skill: semantic colour roles with dark and
+ * light variants (the app follows the system appearance, with no in-app
+ * switch), the macOS type scale (13/16 body, 26/32 large title), grouped
+ * inset lists, and status shown by icon and text as well as colour.
+ * Every text colour meets 4.5:1 against the surface it sits on.
+ */
+
+:root {
+  --accent-fill: #0062cc;
+  --accent-text: #73a9e3;
+  --window: #1e1e1e;
+  --sidebar: #262626;
+  --group: #2a2a2a;
+  --separator: rgba(255, 255, 255, 0.1);
+  --label: rgba(255, 255, 255, 0.88);
+  --label-secondary: rgba(255, 255, 255, 0.62);
+  --control: #3a3a3a;
+  --control-edge: rgba(255, 255, 255, 0.1);
+  --green: #30d158;
+  --orange: #ff9f0a;
+  --red: #ff453a;
+  color-scheme: dark;
+
+  font-family:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI",
+    system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 16px;
+  color: var(--label);
+  background: var(--window);
+  -webkit-font-smoothing: antialiased;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --accent-text: #0062cc;
+    --window: #f2f2f5;
+    --sidebar: #e6e6ea;
+    --group: #ffffff;
+    --separator: rgba(0, 0, 0, 0.1);
+    --label: rgba(0, 0, 0, 0.88);
+    --label-secondary: rgba(0, 0, 0, 0.6);
+    --control: #ffffff;
+    --control-edge: rgba(0, 0, 0, 0.16);
+    --green: #248a3d;
+    --orange: #c93400;
+    --red: #d70015;
+    color-scheme: light;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+h1,
+h2,
+p,
+ul,
+ol,
+dl,
+dd {
+  margin: 0;
+  padding: 0;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: default;
+}
+
+button:focus-visible {
+  outline: 3px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+.icon {
+  flex: none;
+}
+
+/* Window layout: sidebar beside content, stacking on narrow windows. */
+
+.shell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  min-height: 100vh;
+}
+
+.sidebar {
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 16px 10px;
+  background: var(--sidebar);
+  border-right: 1px solid var(--separator);
+}
+
+.main {
+  flex: 999 1 560px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.toolbar {
+  height: 52px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--separator);
+}
+
+.content {
+  width: 100%;
+  max-width: 780px;
+  padding: 24px 32px 48px;
+}
+
+/* Sidebar */
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 8px;
+  font-weight: 700;
+}
+
+.brand-mark {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-fill);
+  color: #fff;
+}
+
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-group-title {
+  margin-bottom: 4px;
+  padding: 0 10px;
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 600;
+  color: var(--label-secondary);
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--label);
+  text-align: left;
+}
+
+.nav-item .icon {
+  color: var(--accent-text);
+}
+
+.nav-item:hover:not([aria-current]) {
+  background: var(--separator);
+}
+
+.nav-item[aria-current="page"] {
+  background: var(--accent-fill);
+  color: #fff;
+}
+
+.nav-item[aria-current="page"] .icon {
+  color: #fff;
+}
+
+/* Buttons */
+
+.icon-button {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--label-secondary);
+}
+
+.icon-button:hover {
+  background: var(--separator);
+}
+
+.button {
+  flex: none;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--control-edge);
+  border-radius: 7px;
+  background: var(--control);
+  color: var(--label);
+}
+
+.button.small {
+  height: 28px;
+  padding: 0 12px;
+}
+
+.button.primary {
+  border-color: transparent;
+  background: var(--accent-fill);
+  color: #fff;
+  font-weight: 600;
+}
+
+.button:active:not(:disabled),
+.icon-button:active {
+  filter: brightness(0.88);
+}
+
+.button:disabled {
+  opacity: 0.45;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* Page text */
+
+h1 {
+  font-size: 26px;
+  line-height: 32px;
+  font-weight: 700;
+}
+
+h1.title-only {
+  margin-bottom: 24px;
+}
+
+.subtitle {
+  margin: 4px 0 24px;
+  color: var(--label-secondary);
+}
+
+.section-header {
+  margin: 28px 16px 8px;
+  font-size: 13px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--label-secondary);
+}
+
+.section-header.first {
+  margin-top: 0;
+}
+
+.footnote {
+  margin: 8px 16px 0;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--label-secondary);
+}
+
+.error {
+  margin: 0 16px 8px;
+  color: var(--red);
+}
+
+/* Grouped inset lists */
+
+.group {
+  background: var(--group);
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.group-padded {
+  padding: 14px 16px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+}
+
+.row + .row {
+  border-top: 1px solid var(--separator);
+}
+
+.row-top {
+  align-items: flex-start;
+}
+
+.row-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.row-title {
+  font-weight: 700;
+}
+
+.row-detail {
+  margin-top: 2px;
+  color: var(--label-secondary);
+}
+
+.hero-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+.hero-row .row-text {
+  flex-basis: 280px;
+}
+
+.tile {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  --tone: var(--accent-text);
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 18%, transparent);
+}
+
+.tile-lg {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+}
+
+.tile.accent {
+  background: color-mix(in srgb, var(--accent-fill) 16%, transparent);
+}
+
+.tile.allowed {
+  --tone: var(--green);
+}
+
+.tile.offline {
+  --tone: var(--orange);
+}
+
+.tile.blocked {
+  --tone: var(--red);
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 48px 32px;
+  text-align: center;
+}
+
+.empty-state .row-detail {
+  max-width: 46ch;
+}
+
+.empty-icon {
+  color: var(--label-secondary);
+}
+
+.empty-title {
+  margin-top: 6px;
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+/* About page */
+
+.fact {
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+.fact dd {
+  color: var(--label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.phase {
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+
+.phase-num {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--label-secondary);
+  border-radius: 50%;
+  color: var(--label-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.phase-name {
+  flex: 1 1 auto;
+}
+
+.chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 600;
+  color: var(--label-secondary);
+}
+
+.phase.current .phase-num {
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+}
+
+.phase.current .phase-name {
+  font-weight: 600;
+}
+
+.phase.current .chip {
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent-fill) 14%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .nav-item,
+  .icon-button {
+    transition: background-color 120ms ease;
+  }
+}
