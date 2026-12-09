@@ -1,6 +1,6 @@
 # Anything-Trainer: project plan
 
-Status: Phase 0 (scaffold) and Phase 1 (guard and detection) are built. Later phases are not implemented yet.
+Status: Phases 0 to 3 are built: scaffold, guard and detection, memory engine and runtime, and the AI agent with the scan route. Phases 4 to 6 are not implemented yet.
 
 ## Goal
 
@@ -51,9 +51,10 @@ Licenses of anything bundled must be checked before it ships.
 | Provider | API used | Notes |
 |---|---|---|
 | Anthropic (Claude) | Messages API | Default suggestion: `claude-opus-5-5` |
-| OpenAI | Responses API | |
-| Google Gemini | Gemini API | |
-| OpenAI-compatible endpoint | Chat Completions | Covers OpenRouter, Groq, DeepSeek, Azure OpenAI, and local servers such as Ollama and LM Studio. The user enters the base URL. |
+| OpenAI | Responses API | Default suggestion: `gpt-6.2-astra`. |
+| Google Gemini | Gemini API | Default suggestion: `gemini-4-argon`. Effort is sent as `thinkingConfig.thinkingLevel`. |
+| DeepSeek | Chat Completions | Default suggestion: `deepseek-v4-pro`. Its own entry, because thinking mode needs each reply's `reasoning_content` sent back with tool calls, which a generic endpoint drops. |
+| OpenAI-compatible endpoint | Chat Completions | Covers OpenRouter, Groq, Azure OpenAI, and local servers such as Ollama and LM Studio. The user enters the base URL. |
 
 Each provider is called through its own native API, not through another provider's compatibility layer, so provider-specific features keep working. The fourth row is the catch-all for anything else.
 
@@ -67,7 +68,7 @@ Each provider is called through its own native API, not through another provider
 
 ### Choosing a model
 
-- Settings lists the models each provider reports, with a free-text field for any other model id.
+- Settings offers a model dropdown: suggested current models for each provider (kept in `at-agent/src/catalog.rs`, checked against the providers' docs in December 2026), then the models the provider itself reports, then "Other model id…" for anything else. The Effort menu lists only the levels the chosen model accepts.
 - A model must support tool calling. The app runs a short tool-call self-test when a model is selected and refuses models that fail it.
 - Models are tagged by how well they handled the agent test set (see Verification). The UI warns that small local models are likely to struggle with the scan route.
 - Users can pick a separate, cheaper model for light tasks such as naming cheats, while the main model runs the hunt.
@@ -120,7 +121,13 @@ The deny list always wins over other evidence.
 4. Each cheat is applied, read back, and confirmed by the player in game before it is saved.
 5. The trainer panel shows toggles, sliders and hotkeys. Every change is journaled and reverted on exit.
 
-**AI tools:** `engine_info`, `list_game_files`, `symbols_search`, `decompile_method`, `scan_new` / `scan_next`, `read_memory`, `write_memory`, `find_writers`, `disassemble`, `make_signature`, `aob_scan`, `apply_patch` / `revert_patch`, `ask_user`, `save_cheat`. Write tools are journaled and the first write per session needs the player's confirmation.
+**AI tools:** `game_info`, `scan_start` / `scan_next` / `scan_results`, `read_memory`, `write_value`, `find_writers`, `disassemble`, `make_signature`, `aob_scan`, `patch_code` / `revert_patch`, `ask_user`, `save_cheat` (built in Phase 3). The symbol route adds `list_game_files`, `symbols_search` and `decompile_method` in Phases 4 and 5. Changes go through the patch journal and are undone on detach, and the first change per session needs the player's confirmation.
+
+**Phase 3 as built:**
+- `find_writers` attaches the Windows debugger for the length of one watch, sets a hardware write breakpoint (DR0 to DR3) on every thread, and decodes the instruction before each hit with `iced-x86`. 64-bit games only for now.
+- `make_signature` grows a pattern one instruction at a time until it matches once in its module, with relative addresses and absolute pointers wildcarded.
+- Saved trainers are JSON files in the app's data folder, one per game, with `aob_patch` cheats only. A cheat is checked against the game's current bytes before it is saved and every time it is loaded.
+- Settings offers each provider's models in a dropdown with "Other model id…" for anything else, saves the key to Windows Credential Manager, and runs the tool-call self-test before a model is used. Model tags from the agent test set and a second, cheaper model for light tasks are not built yet.
 
 **Trainer profile:** a JSON file with the game identity (name, Steam app id, exe hash, engine) and a list of cheats. Each cheat has one declarative implementation type: `aob_patch`, `code_hook`, `pointer_path`, `unity_field` or `ue_property`. Profiles contain no free-form scripts, which keeps them auditable and keeps the guard in control.
 
@@ -161,7 +168,7 @@ Work starts with Phases 0 to 2, with a stop at the end of each phase to try the 
 
 - **On macOS:** `cargo test` for `at-core` (guard rule tables, fixture game folders, scanner on byte buffers, signature matching, profile round-trip); `cargo check --target x86_64-pc-windows-msvc` for the Windows-only crates; the UI previewed in a browser against a mocked backend. Requires Rust and Node.js with npm.
 - **GitHub Actions (Windows runner):** full test suite including integration tests that launch `dummy-game`, attach, scan for a known value, patch it, confirm the effect from the game's output, and confirm the revert. Guard tests use a fake game folder containing `EasyAntiCheat/` and expect attach to be refused. The job uploads the installer.
-- **Agent tests:** recorded responses from each provider replayed through its adapter and the loop, so tests cost nothing. Adapter tests check that tool schemas, tool calls, tool results and stop reasons translate correctly in both directions. One live smoke test per provider runs only when that provider's key is set (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`), plus one against a local Ollama if it is running.
+- **Agent tests:** recorded responses from each provider replayed through its adapter and the loop, so tests cost nothing. Adapter tests check that tool schemas, tool calls, tool results and stop reasons translate correctly in both directions. One live smoke test per provider runs only when that provider's key is set (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`), plus one against a local Ollama if it is running.
 - **Agent test set:** `dummy-game` hunts (find gold, find health, patch the writer) run against each candidate model to score how well it handles the agent. The scores feed the model tags in Settings.
 - **On a Windows PC:** install the CI-built installer (WebView2 is already on Windows 10/11).
   - Phase 1: point it at a PvP title (expect Blocked), a single-player title (Allowed) and a mixed title (Offline-only).

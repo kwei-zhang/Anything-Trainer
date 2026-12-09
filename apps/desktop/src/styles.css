@@ -763,6 +763,198 @@ h1.title-only {
   background: color-mix(in srgb, var(--accent-fill) 14%, transparent);
 }
 
+/* Provider list: whole rows are buttons */
+
+.list > li + li {
+  border-top: 1px solid var(--separator);
+}
+
+.row-button {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.row-button:hover {
+  background: color-mix(in srgb, var(--label) 5%, transparent);
+}
+
+.row-button[aria-current="true"] {
+  background: color-mix(in srgb, var(--accent-fill) 14%, transparent);
+}
+
+.row-button .row-title,
+.row-button .row-detail {
+  display: block;
+}
+
+.badge .icon {
+  vertical-align: -2px;
+}
+
+.button.destructive {
+  border-color: transparent;
+  background: var(--red);
+  color: #fff;
+  font-weight: 600;
+}
+
+.error.inline {
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+/* AI trainer builder */
+
+.goal-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.goal-chip {
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid var(--control-edge);
+  border-radius: 999px;
+  background: var(--control);
+  color: var(--label);
+  font: inherit;
+  font-size: 12px;
+}
+
+.goal-chip[aria-pressed="true"] {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent-fill) 22%, transparent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.transcript {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 440px;
+  min-height: 120px;
+  overflow-y: auto;
+  padding: 14px 16px;
+}
+
+.bubble {
+  max-width: 88%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 18px;
+}
+
+.bubble.user {
+  align-self: flex-end;
+  padding: 6px 12px;
+  border-radius: 14px;
+  background: var(--accent-fill);
+  color: #fff;
+}
+
+.tool-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--label-secondary);
+}
+
+.tool-line .row-detail {
+  margin: 0;
+}
+
+.tool-line.ok .icon {
+  color: var(--green);
+}
+
+.tool-line.error {
+  color: var(--red);
+}
+
+.spinner {
+  display: inline-block;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid color-mix(in srgb, var(--label-secondary) 35%, transparent);
+  border-top-color: var(--accent-text);
+  border-radius: 50%;
+  vertical-align: -2px;
+}
+
+.ask-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--label) 4%, transparent);
+}
+
+.ask-card.open {
+  border-color: color-mix(in srgb, var(--accent-text) 60%, transparent);
+  background: color-mix(in srgb, var(--accent-fill) 10%, transparent);
+}
+
+.ask-body {
+  white-space: pre-wrap;
+  line-height: 18px;
+}
+
+.ask-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ask-actions .field {
+  flex: 1 1 auto;
+}
+
+.ask-card .error {
+  margin: 0;
+}
+
+.note {
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  --tone: var(--accent-text);
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 12%, transparent);
+}
+
+.note.ok {
+  --tone: var(--green);
+}
+
+.note.warn {
+  --tone: var(--orange);
+}
+
+.note.error {
+  --tone: var(--red);
+}
+
+.composer {
+  display: flex;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--separator);
+}
+
+.composer .field {
+  flex: 1 1 auto;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .switch,
   .nav-item,
@@ -772,5 +964,15 @@ h1.title-only {
 
   .switch::after {
     transition: left 120ms ease;
+  }
+
+  .spinner {
+    animation: spin 0.8s linear infinite;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
   }
 }

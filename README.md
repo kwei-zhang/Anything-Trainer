@@ -2,7 +2,7 @@
 
 A Windows app that uses an AI agent to build trainers (infinite health, money, ammo and so on) for single-player PC games. You point it at a game folder; it refuses games with online PvP and works on mixed games only while they are offline with their anti-cheat not running. You choose the AI provider: Anthropic, OpenAI, Google Gemini, or any OpenAI-compatible endpoint, including local models.
 
-**Status:** Phase 2 of 7 (memory engine and runtime). Check a game folder, then attach to the running game from the Trainer page: scan for values, edit and freeze them, find code by byte pattern, apply patches that are undone on detach, and toggle entries with global hotkeys. Attaching re-runs the PvP guard, and a watchdog detaches if an anti-cheat starts or an Offline-only game goes online. AI-built trainers arrive in Phase 3. See [docs/PLAN.md](docs/PLAN.md) for the full plan and roadmap.
+**Status:** Phase 3 of 7 (AI agent, scan route). Choose an AI provider (Anthropic, OpenAI, Google Gemini, DeepSeek, or any OpenAI-compatible endpoint, including a local Ollama or LM Studio server) and attach to a game: the AI builds cheats with you through a guided hunt. It scans for the value while you change it in game, finds the instruction that writes it with a hardware breakpoint, tests a code patch, and saves the cheat to the game's trainer once you confirm it works. Saved trainers find their code again by byte signature after the game restarts. The manual scanner, cheat table and hotkeys from Phase 2 are still there. Every attach re-runs the PvP guard, and the AI only ever sees games the guard allowed. See [docs/PLAN.md](docs/PLAN.md) for the full plan and roadmap.
 
 ## Repository layout
 
@@ -51,6 +51,12 @@ Build the Windows installer (on Windows):
 
 ```bash
 npm --prefix apps/desktop run tauri -- build --bundles nsis
+```
+
+Checks against real AI providers cost a little, so they run only on request, and each skips itself when its key isn't set (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, or `COMPATIBLE_MODEL` with `COMPATIBLE_BASE_URL` for a local server):
+
+```bash
+cargo test -p at-agent --test live -- --ignored
 ```
 
 Live memory access works only on Windows. On macOS and Linux everything compiles and the platform-neutral tests run, with a stub memory backend.

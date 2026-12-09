@@ -378,12 +378,147 @@ export const trainer = {
     call<boolean>("set_offline_lock", { exe, locked }, () => (mock.locked = locked)),
 };
 
+// In the browser preview, mocks emit events on this bus instead.
+const mockBus = new Map<string, Set<(payload: unknown) => void>>();
+
+function mockEmit(name: string, payload: unknown) {
+  mockBus.get(name)?.forEach((h) => h(payload));
+}
+
 /** Subscribe to a backend event. Returns an unsubscribe function. */
 export async function onEvent<T>(name: string, handler: (payload: T) => void): Promise<() => void> {
-  if (!inDesktopApp) return () => {};
+  if (!inDesktopApp) {
+    const h = handler as (payload: unknown) => void;
+    if (!mockBus.has(name)) mockBus.set(name, new Set());
+    mockBus.get(name)!.add(h);
+    return () => mockBus.get(name)?.delete(h);
+  }
   const { listen } = await import("@tauri-apps/api/event");
   return listen<T>(name, (e) => handler(e.payload));
 }
+
+// ---------- AI providers, the trainer builder and saved trainers (src-tauri/src/ai.rs) ----------
+
+export type ProviderKind = "anthropic" | "openAi" | "gemini" | "deepSeek" | "compatible";
+
+export interface ProviderConfig {
+  kind: ProviderKind;
+  model: string;
+  baseUrl: string | null;
+  effort: string | null;
+}
+
+export interface ProviderView {
+  kind: ProviderKind;
+  label: string;
+  config: ProviderConfig;
+  hasKey: boolean;
+  needsKey: boolean;
+  defaultBaseUrl: string;
+  defaultModel: string;
+  /** Suggested models, each with the effort levels it accepts. */
+  models: ModelInfo[];
+  /** Effort levels for models that aren't suggested. */
+  efforts: string[];
+}
+
+export interface AiSettings {
+  selected: ProviderKind | null;
+  providers: ProviderView[];
+  keyStore: string;
+}
+
+export interface ModelInfo {
+  id: string;
+  label: string;
+  efforts: string[];
+}
+
+/** Effort levels a model accepts: its own if suggested, else the provider's usual ones. */
+export function effortsFor(p: ProviderView, model: string): string[] {
+  return p.models.find((m) => m.id === model)?.efforts ?? p.efforts;
+}
+
+export interface AgentView {
+  provider: string;
+  model: string;
+  profileId: string;
+  cheats: number;
+}
+
+export type Ask =
+  | { kind: "action"; message: string }
+  | { kind: "question"; message: string }
+  | { kind: "consent"; message: string }
+  | { kind: "watching"; message: string; seconds: number }
+  | { kind: "saveCheat"; name: string; description: string };
+
+export type AskEvent = Ask & { id: number };
+
+export type Answer = { kind: "done" } | { kind: "yes" } | { kind: "no" } | { kind: "text"; text: string } | { kind: "cancel" };
+
+export interface Usage {
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+}
+
+export type FinishReason = "done" | "stopped" | "refused" | "limit" | "error";
+
+export type AgentEvent =
+  | { type: "text"; text: string }
+  | { type: "toolStarted"; id: string; name: string; summary: string }
+  | { type: "toolFinished"; id: string; ok: boolean; summary: string }
+  | { type: "cheatSaved"; profileId: string; name: string }
+  | { type: "usage"; total: Usage }
+  | { type: "finished"; reason: FinishReason; message: string | null };
+
+export interface SavedCheat {
+  id: string;
+  name: string;
+  description: string;
+  hotkey: string | null;
+}
+
+export interface SavedTrainer {
+  id: string;
+  game: string;
+  engine: string | null;
+  cheats: SavedCheat[];
+  createdWith: string | null;
+  createdAt: number;
+  forAttached: boolean;
+}
+
+export interface ApplyView {
+  table: EntryView[];
+  problems: string[];
+}
+
+export const ai = {
+  settings: () => call<AiSettings>("ai_settings", {}, () => aiMock.view()),
+  saveProvider: (config: ProviderConfig, select: boolean) =>
+    call<AiSettings>("ai_save_provider", { config, select }, () => aiMock.save(config, select)),
+  setKey: (kind: ProviderKind, key: string) => call<AiSettings>("ai_set_key", { kind, key }, () => aiMock.setKey(kind, key)),
+  deleteKey: (kind: ProviderKind) => call<AiSettings>("ai_delete_key", { kind }, () => aiMock.setKey(kind, null)),
+  listModels: (config: ProviderConfig) => call<string[]>("ai_list_models", { config }, () => aiMock.models(config)),
+  testModel: (config: ProviderConfig) => call<string>("ai_test_model", { config }, () => aiMock.test(config)),
+};
+
+export const agent = {
+  start: (goal: string) => call<AgentView>("agent_start", { goal }, () => aiMock.start(goal)),
+  send: (text: string) => call<void>("agent_send", { text }, () => aiMock.send(text)),
+  answer: (id: number, answer: Answer) => call<void>("agent_answer", { id, answer }, () => aiMock.answer(id, answer)),
+  stop: () => call<void>("agent_stop", {}, () => aiMock.stop()),
+  reset: () => call<void>("agent_reset", {}, () => aiMock.reset()),
+  state: () => call<AgentView | null>("agent_state", {}, () => aiMock.agentView),
+};
+
+export const profiles = {
+  list: () => call<SavedTrainer[]>("profiles_list", {}, () => aiMock.profiles()),
+  apply: (id: string) => call<ApplyView>("profile_apply", { id }, () => aiMock.apply(id)),
+  remove: (id: string) => call<void>("profile_delete", { id }, () => aiMock.removeProfile(id)),
+};
 
 // ---------- Browser-preview trainer: a tiny fake game ----------
 
@@ -543,6 +678,270 @@ const mock = (() => {
         { address: "0x7FF6A01A2B30", location: "Game.exe+0x1A2B30" },
         { address: "0x7FF6A01C0410", location: "Game.exe+0x1C0410" },
       ];
+    },
+  };
+})();
+
+// ---------- Browser-preview AI: settings in memory and a scripted hunt ----------
+
+const aiMock = (() => {
+  // Mirrors at_agent::catalog.
+  const CLAUDE = ["low", "medium", "high", "xhigh", "max"];
+  const GPT = ["low", "medium", "high"];
+  const DEEPSEEK = ["low", "high", "max"];
+  const CATALOG: Record<ProviderKind, [ModelInfo[], string[]]> = {
+    anthropic: [
+      [
+        { id: "claude-opus-5-5", label: "Claude Opus 5.5", efforts: CLAUDE },
+        { id: "claude-fable-5-2", label: "Claude Fable 5.2", efforts: CLAUDE },
+        { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", efforts: CLAUDE },
+        { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", efforts: [] },
+      ],
+      CLAUDE,
+    ],
+    openAi: [
+      [
+        { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", efforts: GPT },
+        { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", efforts: GPT },
+        { id: "gpt-6.1-terra", label: "GPT-6.1 Terra", efforts: GPT },
+        { id: "gpt-6-luna", label: "GPT-6 Luna", efforts: GPT },
+      ],
+      GPT,
+    ],
+    gemini: [
+      [
+        { id: "gemini-4-argon", label: "Gemini 4 Argon", efforts: GPT },
+        { id: "gemini-4-carbon", label: "Gemini 4 Carbon", efforts: GPT },
+        { id: "gemini-4-neon", label: "Gemini 4 Neon", efforts: [...GPT, "xhigh"] },
+        { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", efforts: [...GPT, "xhigh"] },
+      ],
+      GPT,
+    ],
+    deepSeek: [
+      [
+        { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro", efforts: DEEPSEEK },
+        { id: "deepseek-flash", label: "DeepSeek V4.1 Flash", efforts: DEEPSEEK },
+      ],
+      DEEPSEEK,
+    ],
+    compatible: [[], []],
+  };
+  const LABELS: Record<ProviderKind, [string, string, string, boolean]> = {
+    anthropic: ["Anthropic", "https://api.anthropic.com/v1", "claude-opus-5-5", true],
+    openAi: ["OpenAI", "https://api.openai.com/v1", "gpt-6.2-astra", true],
+    gemini: ["Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-4-argon", true],
+    deepSeek: ["DeepSeek", "https://api.deepseek.com", "deepseek-v4-pro", true],
+    compatible: ["OpenAI-compatible endpoint", "http://localhost:11434/v1", "", false],
+  };
+  const kinds = Object.keys(LABELS) as ProviderKind[];
+  let selected: ProviderKind | null = null;
+  const configs = new Map<ProviderKind, ProviderConfig>();
+  const keys = new Set<ProviderKind>();
+  const config = (kind: ProviderKind): ProviderConfig =>
+    configs.get(kind) ?? { kind, model: LABELS[kind][2], baseUrl: null, effort: kind === "anthropic" ? "high" : null };
+  const view = (): AiSettings => ({
+    selected,
+    keyStore: "memory only (browser preview)",
+    providers: kinds.map((kind) => ({
+      kind,
+      label: LABELS[kind][0],
+      config: config(kind),
+      hasKey: keys.has(kind),
+      needsKey: LABELS[kind][3],
+      defaultBaseUrl: LABELS[kind][1],
+      defaultModel: LABELS[kind][2],
+      models: CATALOG[kind][0],
+      efforts: CATALOG[kind][1],
+    })),
+  });
+  const needKey = (c: ProviderConfig) => {
+    if (LABELS[c.kind][3] && !keys.has(c.kind)) throw `Add your ${LABELS[c.kind][0]} API key first.`;
+  };
+
+  // The scripted hunt.
+  const pending = new Map<number, (a: Answer) => void>();
+  let askId = 0;
+  let stopped = false;
+  let agentView: AgentView | null = null;
+  const saved: SavedTrainer[] = [];
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const emit = (e: AgentEvent) => mockEmit("agent-event", e);
+  const say = async (text: string) => {
+    for (const word of text.split(/(?<= )/)) {
+      if (stopped) throw "stopped";
+      emit({ type: "text", text: word });
+      await wait(25);
+    }
+  };
+  let toolId = 0;
+  const tool = async (name: string, summary: string, result: string) => {
+    if (stopped) throw "stopped";
+    const id = `call_${++toolId}`;
+    emit({ type: "toolStarted", id, name, summary });
+    await wait(500);
+    emit({ type: "toolFinished", id, ok: true, summary: result });
+  };
+  const ask = (a: Ask) =>
+    new Promise<Answer>((resolve, reject) => {
+      if (stopped) return reject("stopped");
+      const id = ++askId;
+      pending.set(id, (answer) => {
+        pending.delete(id);
+        mockEmit("agent-ask-closed", { id });
+        if (answer.kind === "cancel") reject("stopped");
+        else resolve(answer);
+      });
+      mockEmit("agent-ask", { ...a, id });
+    });
+  const finish = (reason: FinishReason, message: string | null = null) => emit({ type: "finished", reason, message });
+  let usage = 0;
+  const bill = () => {
+    usage += 1;
+    emit({ type: "usage", total: { inputTokens: 5200 * usage, outputTokens: 310 * usage, cachedTokens: 4100 * usage } });
+  };
+
+  async function hunt(goal: string) {
+    try {
+      bill();
+      await say(`I'll find the value for “${goal}” first. `);
+      await tool("game_info", "Looking at the game", `${mock.session?.game ?? "Game"} · x64`);
+      const now = await ask({ kind: "question", message: "How much gold do you have right now?" });
+      const value = now.kind === "text" && now.text ? now.text : "500";
+      bill();
+      await tool("scan_start", `Scanning for ${value} (i32)`, "4,812 results");
+      await ask({ kind: "action", message: "Spend some gold (buy anything), then press Done." });
+      await tool("scan_next", "Narrowing the scan: decreased", "2 results");
+      bill();
+      const consent = await ask({
+        kind: "consent",
+        message: "The AI wants to change the game's memory (write 777 at 0x1E4A2C40). Allow changes for this session? Everything is undone when you detach.",
+      });
+      if (consent.kind !== "yes") {
+        await say("Without changes I can't confirm the address. Tell me how you'd like to continue.");
+        return finish("done");
+      }
+      await tool("write_value", "Writing 777 to 0x1E4A2C40", "Wrote 777");
+      await ask({ kind: "action", message: "Does your gold now show 777? Press Done if it does." });
+      bill();
+      await tool("find_writers", "Watching what writes 0x1E4A2C40", "1 writer");
+      await ask({ kind: "watching", message: "Spend some gold again.", seconds: 60 });
+      await tool("patch_code", "Testing a patch: infinite gold", "Patch 1 applied");
+      await ask({ kind: "action", message: "Try spending gold now. It should stay the same. Press Done once you've checked." });
+      await tool("make_signature", "Making a signature for 0x7FF6A01A2B30", `Signature in ${mock.session?.name ?? "Game.exe"}`);
+      bill();
+      const save = await ask({ kind: "saveCheat", name: "Infinite Gold", description: "Spending gold costs nothing." });
+      if (save.kind !== "yes") {
+        await say("Not saved. What was wrong with it?");
+        return finish("done");
+      }
+      await tool("save_cheat", "Saving “Infinite Gold”", "Saved “Infinite Gold”");
+      let p = saved.find((t) => t.forAttached);
+      if (!p) {
+        p = {
+          id: "mock-trainer-1765280000",
+          game: mock.session?.game ?? "Game",
+          engine: null,
+          cheats: [],
+          createdWith: "anthropic/claude-opus-5-5",
+          createdAt: Math.floor(Date.now() / 1000),
+          forAttached: true,
+        };
+        saved.push(p);
+      }
+      p.cheats.push({ id: "infinite-gold", name: "Infinite Gold", description: "Spending gold costs nothing.", hotkey: "Ctrl+F1" });
+      emit({ type: "cheatSaved", profileId: p.id, name: "Infinite Gold" });
+      await say("Saved **Infinite Gold** to this game's trainer. Turn it on in the cheat table, or press Ctrl+F1.");
+      finish("done");
+    } catch {
+      finish("stopped");
+    }
+  }
+
+  return {
+    view,
+    save(c: ProviderConfig, select: boolean) {
+      if (c.kind === "compatible" && !c.baseUrl?.trim()) throw "Enter the endpoint's address, like http://localhost:11434/v1.";
+      configs.set(c.kind, { ...c, baseUrl: c.baseUrl?.trim() || null, effort: c.effort || null });
+      if (select) selected = c.kind;
+      return view();
+    },
+    setKey(kind: ProviderKind, key: string | null) {
+      if (key === null) keys.delete(kind);
+      else if (!key.trim()) throw "Paste a key first.";
+      else keys.add(kind);
+      return view();
+    },
+    async models(c: ProviderConfig) {
+      needKey(c);
+      await wait(400);
+      return {
+        anthropic: ["claude-fable-5-2", "claude-haiku-5-5", "claude-opus-4-8", "claude-opus-5-5", "claude-sonnet-5-5"],
+        openAi: ["gpt-5.6-sol", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"],
+        gemini: ["gemini-3.5-flash", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"],
+        deepSeek: ["deepseek-flash", "deepseek-v4-pro"],
+        compatible: ["llama3.1:8b", "qwen2.5-coder:14b"],
+      }[c.kind];
+    },
+    async test(c: ProviderConfig) {
+      needKey(c);
+      if (!c.model.trim()) throw "Choose a model in AI Provider settings.";
+      await wait(900);
+      return `${c.model} called a tool correctly. It's ready to build trainers.`;
+    },
+    get agentView() {
+      return agentView;
+    },
+    start(goal: string): AgentView {
+      if (!mock.session) throw "Not attached to a game.";
+      if (!selected) throw "Choose an AI provider in AI Provider settings first.";
+      needKey(config(selected));
+      this.reset();
+      stopped = false;
+      const c = config(selected);
+      agentView = { provider: LABELS[selected][0], model: c.model, profileId: "mock-trainer-1765280000", cheats: 0 };
+      hunt(goal);
+      return agentView;
+    },
+    async send(text: string) {
+      stopped = false;
+      try {
+        bill();
+        await say(`Got it: “${text}”. In the browser preview I can only replay the sample hunt, so there's nothing more to do here.`);
+        finish("done");
+      } catch {
+        finish("stopped");
+      }
+    },
+    answer(id: number, answer: Answer) {
+      const resolve = pending.get(id);
+      if (!resolve) throw "That question was already answered.";
+      resolve(answer);
+    },
+    stop() {
+      stopped = true;
+      [...pending.values()].forEach((r) => r({ kind: "cancel" }));
+    },
+    reset() {
+      this.stop();
+      agentView = null;
+    },
+    profiles: () => saved.map((p) => ({ ...p, forAttached: !!mock.session && p.game === mock.session.game })),
+    apply(id: string): ApplyView {
+      const p = saved.find((t) => t.id === id);
+      if (!p) throw "That trainer no longer exists.";
+      const table = mock.tableView();
+      for (const c of p.cheats) {
+        if (!table.some((e) => e.label === c.name)) mock.add(c.name, "0x7FF6A01A2B30", "patch", null, "90 90 90");
+      }
+      for (const c of p.cheats) {
+        const e = mock.tableView().find((x) => x.label === c.name);
+        if (e && c.hotkey) mock.update(e.id, (x) => (x.hotkey = c.hotkey));
+      }
+      return { table: mock.tableView(), problems: [] };
+    },
+    removeProfile(id: string) {
+      const i = saved.findIndex((t) => t.id === id);
+      if (i >= 0) saved.splice(i, 1);
     },
   };
 })();

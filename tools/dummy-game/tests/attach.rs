@@ -6,9 +6,11 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use at_core::code::{MAX_SIGNATURE, make_signature};
 use at_core::guard::GuardToken;
 use at_core::memory::MemorySource;
 use at_core::pattern::{self, Pattern, Scope};
@@ -189,6 +191,64 @@ fn scan_write_freeze_pattern_and_patch() {
         session.read(health, &mut h).is_err(),
         "no access after detach"
     );
+}
+
+/// The scan route end to end: find what writes gold, make a signature for
+/// that instruction, and patch it out.
+#[test]
+fn find_writers_signature_and_nop() {
+    let mut game = Game::start();
+    let session = at_mem::attach(game.pid(), token(), |_| {}).expect("attach");
+    let gold = game.addr("gold");
+    let cancel = AtomicBool::new(false);
+
+    let writers = std::thread::scope(|s| {
+        let watch = s.spawn(|| session.find_writers(gold, 4, Duration::from_secs(20), &cancel));
+        // Give the debugger time to arm every thread, then spend twice.
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(game.field("spend 3", "gold"), "497");
+        assert_eq!(game.field("spend 3", "gold"), "494");
+        cancel.store(true, Ordering::SeqCst);
+        watch.join().unwrap()
+    })
+    .expect("find writers");
+    // The game still runs normally after the debugger left.
+    assert_eq!(game.field("earn 6", "gold"), "500");
+
+    let writer = writers
+        .iter()
+        .find(|w| w.location.starts_with("dummy-game.exe+"))
+        .unwrap_or_else(|| panic!("no writer in the game: {writers:?}"));
+    assert!(writer.count >= 2, "{writer:?}");
+    let instr = writer.instruction.as_ref().expect("decoded");
+    assert!(instr.writes_memory, "{instr:?}");
+
+    // A signature finds that instruction again, and only it.
+    let modules = session.modules().unwrap();
+    let module = modules.iter().find(|m| m.name == "dummy-game.exe").unwrap();
+    let mut code = vec![0u8; MAX_SIGNATURE + 16];
+    session.read(instr.address, &mut code).unwrap();
+    let sig = make_signature(&code, instr.address, "x64", |p| {
+        pattern::scan(&session, p, Scope::Module(module), &modules).map(|m| m.len())
+    })
+    .expect("signature");
+    let found = pattern::scan(
+        &session,
+        &Pattern::parse(&sig).unwrap(),
+        Scope::Module(module),
+        &modules,
+    )
+    .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].address, instr.address);
+
+    // NOP the write: spending no longer costs gold.
+    session
+        .apply_patch(instr.address, &vec![0x90; instr.len()], "infinite gold")
+        .unwrap();
+    assert_eq!(game.field("spend 50", "gold"), "500");
+    assert!(session.detach().is_empty());
+    assert_eq!(game.field("spend 50", "gold"), "450");
 }
 
 #[test]

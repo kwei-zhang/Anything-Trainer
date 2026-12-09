@@ -19,6 +19,7 @@ repository = "https://github.com/kwei-zhang/Anything-Trainer"
 [workspace.dependencies]
 at-core = { path = "crates/at-core" }
 at-mem = { path = "crates/at-mem" }
+at-agent = { path = "crates/at-agent" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   inDesktopApp,
   onEvent,
+  profiles,
   trainer,
   VALUE_TYPES,
   type Condition,
@@ -17,6 +18,8 @@ import {
 } from "../api";
 import type { PageProps } from "../App";
 import { Icon, type IconName } from "../icons";
+import { agentStore } from "../agentStore";
+import { AiBuilder, SavedTrainers } from "./AiBuilder";
 
 const VERDICT: Record<string, { tone: string; icon: IconName; name: string }> = {
   allowed: { tone: "allowed", icon: "allowed", name: "Allowed" },
@@ -37,6 +40,7 @@ export default function TrainerPage({ report, navigate }: PageProps) {
   useEffect(() => {
     trainer.session().then(setSession, () => setSession(null));
     const off = onEvent<SessionEnded>("session-ended", (e) => {
+      agentStore.clear();
       setSession(null);
       setNotice(e.message);
     });
@@ -47,6 +51,7 @@ export default function TrainerPage({ report, navigate }: PageProps) {
 
   async function detach() {
     const errors = await trainer.detach();
+    agentStore.clear();
     setSession(null);
     setNotice(
       errors.length
@@ -71,7 +76,7 @@ export default function TrainerPage({ report, navigate }: PageProps) {
         </div>
       )}
       {session ? (
-        <Attached session={session} onDetach={detach} />
+        <Attached session={session} onDetach={detach} navigate={navigate} />
       ) : !report ? (
         <Empty
           title="Check a Game First"
@@ -263,7 +268,15 @@ function OfflineLock({ exe }: { exe: string }) {
 
 // ---------- Attached ----------
 
-function Attached({ session, onDetach }: { session: SessionView; onDetach: () => void }) {
+function Attached({
+  session,
+  onDetach,
+  navigate,
+}: {
+  session: SessionView;
+  onDetach: () => void;
+  navigate: (page: string) => void;
+}) {
   const verdict = VERDICT[session.verdict];
   const [table, setTable] = useState<EntryView[]>([]);
   const [scan, setScan] = useState<ScanView | null>(null);
@@ -297,6 +310,21 @@ function Attached({ session, onDetach }: { session: SessionView; onDetach: () =>
     };
   }, [refresh]);
 
+  const [savedTick, setSavedTick] = useState(0);
+  /** Put a saved trainer's cheats in the table. */
+  const applyTrainer = useCallback(async (id: string) => {
+    const result = await profiles.apply(id);
+    setTable(result.table);
+    setError(result.problems.length ? `Some cheats couldn't be added. ${result.problems.join(" ")}` : null);
+  }, []);
+  const cheatSaved = useCallback(
+    (id: string) => {
+      setSavedTick((t) => t + 1);
+      applyTrainer(id).catch((e) => setError(message(e)));
+    },
+    [applyTrainer],
+  );
+
   /** Run a table change and show its error, if any. */
   const edit = async (f: () => Promise<EntryView[]>) => {
     setError(null);
@@ -326,7 +354,9 @@ function Attached({ session, onDetach }: { session: SessionView; onDetach: () =>
         </div>
       </div>
 
+      <AiBuilder game={session.game} navigate={navigate} onCheatSaved={cheatSaved} />
       <CheatTable table={table} edit={edit} error={error} />
+      <SavedTrainers onApply={applyTrainer} refresh={savedTick} />
       <Scanner
         scan={scan}
         rows={rows}

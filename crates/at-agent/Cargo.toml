@@ -8,3 +8,15 @@ repository.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+at-core.workspace = true
+at-mem.workspace = true
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls", "charset", "http2", "system-proxy"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio = { version = "1", features = ["time", "sync", "macros", "rt"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "time"] }
+tempfile = "3.27.0"

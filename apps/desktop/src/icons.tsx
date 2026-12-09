@@ -17,6 +17,10 @@ const PATHS = {
   sidebar: "M6 5h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3zM9 5v14",
   bolt: "M14 2 5 14h6l-1 8 9-12h-6z",
   close: "M6 6l12 12M18 6L6 18",
+  check: "M5 12.5l4.5 4.5L19 7",
+  spark: "M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9zM19 17v4M17 19h4",
+  key: "M14.5 9.5a4 4 0 1 0-5.7 3.6L5 17v3h3l1-1v-2h2l1.6-1.6a4 4 0 0 0 1.9-5.9zM16 8h.01",
+  trash: "M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13",
 } as const;
 
 export type IconName = keyof typeof PATHS;

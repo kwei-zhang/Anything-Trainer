@@ -12,8 +12,11 @@
 // The session runtime is only started by the Windows backend.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod debug;
 #[cfg(windows)]
 mod firewall;
+mod secrets;
 mod session;
 #[cfg(windows)]
 mod win;
@@ -23,7 +26,8 @@ use std::path::Path;
 use at_core::guard::GuardToken;
 use serde::Serialize;
 
-pub use session::{FREEZE_INTERVAL, Session, SessionInfo, StopReason};
+pub use secrets::{delete_secret, get_secret, set_secret};
+pub use session::{FREEZE_INTERVAL, Session, SessionInfo, StopReason, Writer};
 
 /// Name of the process-memory backend compiled into this build.
 pub const fn backend_name() -> &'static str {
