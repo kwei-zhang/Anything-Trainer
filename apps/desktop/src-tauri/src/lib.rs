@@ -1,5 +1,6 @@
 //! Tauri shell of Anything-Trainer: wires the Rust crates to the React UI.
 
+mod ai;
 mod trainer;
 
 use std::path::PathBuf;
@@ -67,6 +68,9 @@ pub fn run() {
         .setup(|app| {
             let cache = app.path().app_cache_dir().ok().map(|dir| dir.join("steam"));
             app.manage(SteamClient::new(cache));
+            let config = app.path().app_config_dir()?;
+            let data = app.path().app_data_dir()?;
+            app.manage(ai::AiState::load(config, data));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -94,6 +98,21 @@ pub fn run() {
             trainer::pattern_scan,
             trainer::offline_lock_status,
             trainer::set_offline_lock,
+            ai::ai_settings,
+            ai::ai_save_provider,
+            ai::ai_set_key,
+            ai::ai_delete_key,
+            ai::ai_list_models,
+            ai::ai_test_model,
+            ai::agent_start,
+            ai::agent_send,
+            ai::agent_answer,
+            ai::agent_stop,
+            ai::agent_reset,
+            ai::agent_state,
+            ai::profiles_list,
+            ai::profile_apply,
+            ai::profile_delete,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Anything-Trainer")

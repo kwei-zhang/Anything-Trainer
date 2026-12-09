@@ -7,6 +7,7 @@
 //! ([`pattern`]) and the patch journal ([`patch`]). Nothing here touches a
 //! live process, so all of it is testable on any OS.
 
+pub mod code;
 pub mod data;
 pub mod engine;
 pub mod guard;
@@ -15,6 +16,7 @@ pub mod memory;
 pub mod patch;
 pub mod pattern;
 pub mod pe;
+pub mod profile;
 pub mod scan;
 pub mod scanner;
 pub mod steam;

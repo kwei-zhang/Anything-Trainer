@@ -1,6 +1,6 @@
 # Anything-Trainer: project plan
 
-Status: Phase 0 (scaffold) and Phase 1 (guard and detection) are built. Later phases are not implemented yet.
+Status: Phases 0 to 3 are built: scaffold, guard and detection, memory engine and runtime, and the AI agent with the scan route. Phases 4 to 6 are not implemented yet.
 
 ## Goal
 
@@ -120,7 +120,13 @@ The deny list always wins over other evidence.
 4. Each cheat is applied, read back, and confirmed by the player in game before it is saved.
 5. The trainer panel shows toggles, sliders and hotkeys. Every change is journaled and reverted on exit.
 
-**AI tools:** `engine_info`, `list_game_files`, `symbols_search`, `decompile_method`, `scan_new` / `scan_next`, `read_memory`, `write_memory`, `find_writers`, `disassemble`, `make_signature`, `aob_scan`, `apply_patch` / `revert_patch`, `ask_user`, `save_cheat`. Write tools are journaled and the first write per session needs the player's confirmation.
+**AI tools:** `game_info`, `scan_start` / `scan_next` / `scan_results`, `read_memory`, `write_value`, `find_writers`, `disassemble`, `make_signature`, `aob_scan`, `patch_code` / `revert_patch`, `ask_user`, `save_cheat` (built in Phase 3). The symbol route adds `list_game_files`, `symbols_search` and `decompile_method` in Phases 4 and 5. Changes go through the patch journal and are undone on detach, and the first change per session needs the player's confirmation.
+
+**Phase 3 as built:**
+- `find_writers` attaches the Windows debugger for the length of one watch, sets a hardware write breakpoint (DR0 to DR3) on every thread, and decodes the instruction before each hit with `iced-x86`. 64-bit games only for now.
+- `make_signature` grows a pattern one instruction at a time until it matches once in its module, with relative addresses and absolute pointers wildcarded.
+- Saved trainers are JSON files in the app's data folder, one per game, with `aob_patch` cheats only. A cheat is checked against the game's current bytes before it is saved and every time it is loaded.
+- Settings lists the provider's models with free text for any other id, saves the key to Windows Credential Manager, and runs the tool-call self-test before a model is used. Model tags from the agent test set and a second, cheaper model for light tasks are not built yet.
 
 **Trainer profile:** a JSON file with the game identity (name, Steam app id, exe hash, engine) and a list of cheats. Each cheat has one declarative implementation type: `aob_patch`, `code_hook`, `pointer_path`, `unity_field` or `ue_property`. Profiles contain no free-form scripts, which keeps them auditable and keeps the guard in control.
 

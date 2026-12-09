@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use at_core::code::{self, Instr, MAX_INSTRUCTION};
 use at_core::guard::Verdict;
-use at_core::memory::{MemorySource, Module, Region};
+use at_core::memory::{MemorySource, Module, Region, describe_address};
 use at_core::patch::{Journal, PatchRecord};
 use serde::Serialize;
 
@@ -47,6 +48,30 @@ pub(crate) trait Target: MemorySource + Send + 'static {
     fn modules(&self) -> Result<Vec<Module>, String>;
     /// Anti-cheat and network checks; `Err` ends the session.
     fn safety_check(&self) -> Result<(), StopReason>;
+    /// Watch writes to `addr` and return the instruction pointer after each
+    /// writing instruction, with how often it wrote.
+    fn watch_writes(
+        &self,
+        _addr: u64,
+        _size: usize,
+        _duration: Duration,
+        _cancel: &AtomicBool,
+    ) -> Result<Vec<(u64, u32)>, String> {
+        Err("Finding what writes a value isn't supported on this system.".into())
+    }
+}
+
+/// An instruction that wrote a watched address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Writer {
+    /// The writing instruction, or where execution stopped if it couldn't
+    /// be decoded.
+    pub address: u64,
+    pub location: String,
+    /// How many writes were seen.
+    pub count: u32,
+    pub instruction: Option<Instr>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,6 +93,7 @@ struct Inner {
     journal: Mutex<Journal>,
     freezes: Mutex<HashMap<u64, (u64, Vec<u8>)>>,
     alive: AtomicBool,
+    watching: Mutex<()>,
     on_stop: StopHandler,
 }
 
@@ -114,6 +140,7 @@ impl Session {
             journal: Mutex::new(Journal::new()),
             freezes: Mutex::new(HashMap::new()),
             alive: AtomicBool::new(true),
+            watching: Mutex::new(()),
             on_stop,
         });
         let worker = Arc::clone(&inner);
@@ -174,6 +201,55 @@ impl Session {
 
     pub fn patches(&self) -> Vec<PatchRecord> {
         self.inner.journal.lock().unwrap().patches().to_vec()
+    }
+
+    /// Watch `size` bytes at `addr` for `duration` (or until `cancel`) and
+    /// report the instructions that wrote them, most frequent first.
+    pub fn find_writers(
+        &self,
+        addr: u64,
+        size: usize,
+        duration: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Writer>, String> {
+        self.inner.check_alive()?;
+        if self.inner.info.arch != "x64" {
+            return Err("Finding what writes a value works only for 64-bit games for now.".into());
+        }
+        let _one_at_a_time = self
+            .inner
+            .watching
+            .try_lock()
+            .map_err(|_| "Already watching an address; wait for that to finish.".to_string())?;
+        let hits = self
+            .inner
+            .target
+            .watch_writes(addr, size, duration, cancel)?;
+        let modules = self.inner.target.modules().unwrap_or_default();
+        Ok(hits
+            .into_iter()
+            .map(|(next_ip, count)| {
+                let instruction = self.bytes_before(next_ip).and_then(|before| {
+                    code::writer_before(&before, next_ip, &self.inner.info.arch)
+                });
+                let address = instruction.as_ref().map_or(next_ip, |i| i.address);
+                Writer {
+                    address,
+                    location: describe_address(&modules, address),
+                    count,
+                    instruction,
+                }
+            })
+            .collect())
+    }
+
+    /// Up to [`MAX_INSTRUCTION`] bytes ending just before `addr`.
+    fn bytes_before(&self, addr: u64) -> Option<Vec<u8>> {
+        (1..=MAX_INSTRUCTION).rev().find_map(|n| {
+            let start = addr.checked_sub(n as u64)?;
+            let mut buf = vec![0u8; n];
+            self.inner.target.read(start, &mut buf).ok().map(|_| buf)
+        })
     }
 
     /// Undo every patch, stop freezing and let go of the game. Returns one
@@ -262,6 +338,18 @@ pub(crate) mod tests {
         fn modules(&self) -> Result<Vec<Module>, String> {
             Ok(vec![])
         }
+        fn watch_writes(
+            &self,
+            addr: u64,
+            _size: usize,
+            _duration: Duration,
+            _cancel: &AtomicBool,
+        ) -> Result<Vec<(u64, u32)>, String> {
+            // `sub [rcx], eax` at CODE+2 wrote GOLD three times.
+            assert_eq!(addr, GOLD);
+            Ok(vec![(CODE + 4, 3)])
+        }
+
         fn safety_check(&self) -> Result<(), StopReason> {
             if self.anticheat.load(Ordering::SeqCst) {
                 Err(StopReason::AntiCheat {
@@ -286,6 +374,7 @@ pub(crate) mod tests {
     fn harness() -> Harness {
         let mem = FakeMemory::new();
         mem.add_region(GOLD, 500u32.to_le_bytes().to_vec(), true, false);
+        // sub eax, ecx ; mov [rcx], eax
         mem.add_region(CODE, vec![0x29, 0xC8, 0x89, 0x01], false, true);
         let alive = Arc::new(AtomicBool::new(true));
         let anticheat = Arc::new(AtomicBool::new(false));
@@ -385,6 +474,20 @@ pub(crate) mod tests {
             h.stops.lock().unwrap()[0],
             StopReason::AntiCheat { .. }
         ));
+    }
+
+    #[test]
+    fn find_writers_decodes_the_writing_instruction() {
+        let h = harness();
+        let cancel = AtomicBool::new(false);
+        let w = h
+            .session
+            .find_writers(GOLD, 4, Duration::ZERO, &cancel)
+            .unwrap();
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].address, CODE + 2);
+        assert_eq!(w[0].count, 3);
+        assert_eq!(w[0].instruction.as_ref().unwrap().text, "mov [rcx], eax");
     }
 
     #[test]

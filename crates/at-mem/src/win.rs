@@ -307,6 +307,17 @@ impl MemorySource for WinProcess {
 }
 
 impl Target for WinProcess {
+    #[cfg(target_arch = "x86_64")]
+    fn watch_writes(
+        &self,
+        addr: u64,
+        size: usize,
+        duration: std::time::Duration,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<(u64, u32)>, String> {
+        crate::debug::watch_writes(self.pid, addr, size, duration, cancel)
+    }
+
     fn is_alive(&self) -> bool {
         // SAFETY: zero-timeout wait on our handle.
         unsafe { WaitForSingleObject(self.handle.0, 0) == WAIT_TIMEOUT }

@@ -8,8 +8,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use at_core::identify::GameIdentity;
 use at_core::memory::{MemorySource, Module, describe_address};
 use at_core::pattern::{self, Pattern, Scope};
+use at_core::profile::{Profile, ProfileGame};
 use at_core::scanner::{Condition, Scan, ScanOptions};
 use at_core::steam::SteamClient;
 use at_core::value::{ValueType, format_address, format_hex_bytes, parse_address, parse_hex_bytes};
@@ -29,11 +31,15 @@ pub struct TrainerState {
     generation: AtomicU64,
 }
 
-struct Live {
-    generation: u64,
-    session: Session,
+pub(crate) struct Live {
+    pub(crate) generation: u64,
+    pub(crate) session: Session,
     root: PathBuf,
-    modules: Mutex<Vec<Module>>,
+    /// Who the game is, from the guard's check at attach.
+    pub(crate) identity: GameIdentity,
+    /// The game as a saved trainer records it.
+    pub(crate) game: ProfileGame,
+    pub(crate) modules: Mutex<Vec<Module>>,
     scan: Mutex<Option<Scan>>,
     table: Mutex<Table>,
 }
@@ -139,7 +145,7 @@ pub struct ValueRef {
 }
 
 impl TrainerState {
-    fn live(&self) -> Res<Arc<Live>> {
+    pub(crate) fn live(&self) -> Res<Arc<Live>> {
         self.live
             .lock()
             .unwrap()
@@ -194,7 +200,7 @@ impl Live {
         }
     }
 
-    fn table_view(&self) -> Vec<EntryView> {
+    pub(crate) fn table_view(&self) -> Vec<EntryView> {
         let entries = self.table.lock().unwrap().entries.clone();
         entries.iter().map(|e| self.view(e)).collect()
     }
@@ -233,6 +239,23 @@ impl Live {
     }
 }
 
+/// The game as a saved trainer records it.
+fn profile_game(identity: &GameIdentity, engine: &str, root: &std::path::Path) -> ProfileGame {
+    let exe = identity.main_exe.as_ref();
+    ProfileGame {
+        name: identity.name.clone(),
+        steam_app_id: identity.steam_app_id(),
+        exe: exe
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        exe_size: exe
+            .and_then(|p| std::fs::metadata(root.join(p)).ok())
+            .map(|m| m.len()),
+        engine: Some(engine.to_string()),
+    }
+}
+
 fn epic_manifest_dir() -> Option<PathBuf> {
     crate::epic_manifest_dir()
 }
@@ -254,6 +277,9 @@ fn end_session(app: &AppHandle, generation: Option<u64>) -> Vec<String> {
         }
     };
     let _ = app.global_shortcut().unregister_all();
+    if live.is_some() {
+        crate::ai::session_ended(app);
+    }
     // Detaching (or dropping) outside the lock: it may call back into `on_stop`.
     live.map(|l| l.session.detach()).unwrap_or_default()
 }
@@ -291,6 +317,8 @@ pub async fn attach_to_process(
         ));
     };
     let root = token.root().to_path_buf();
+    let identity = report.findings.identity.clone();
+    let game = profile_game(&identity, report.findings.engine.label, &root);
     let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let handle = app.clone();
     let session = blocking(move || {
@@ -317,6 +345,8 @@ pub async fn attach_to_process(
         generation,
         session,
         root,
+        identity,
+        game,
         modules: Mutex::new(modules),
         scan: Mutex::new(None),
         table: Mutex::new(Table {
@@ -483,9 +513,9 @@ pub fn table_list(state: State<'_, TrainerState>) -> Res<Vec<EntryView>> {
     Ok(state.live()?.table_view())
 }
 
-fn add_entry(live: &Live, label: String, address: u64, kind: Kind) -> Vec<EntryView> {
+fn add_entry(live: &Live, label: String, address: u64, kind: Kind) -> u32 {
+    let mut table = live.table.lock().unwrap();
     {
-        let mut table = live.table.lock().unwrap();
         let id = table.next_id.max(1);
         table.next_id = id + 1;
         let label = if label.trim().is_empty() {
@@ -500,8 +530,8 @@ fn add_entry(live: &Live, label: String, address: u64, kind: Kind) -> Vec<EntryV
             kind,
             hotkey: None,
         });
+        id
     }
-    live.table_view()
 }
 
 #[tauri::command]
@@ -515,7 +545,7 @@ pub fn table_add_value(
     let addr = parse_address(&address)?;
     live.read(addr, value_type.size())
         .ok_or_else(|| format!("{address} can't be read in this game."))?;
-    Ok(add_entry(
+    add_entry(
         &live,
         label,
         addr,
@@ -523,7 +553,8 @@ pub fn table_add_value(
             value_type,
             frozen: None,
         },
-    ))
+    );
+    Ok(live.table_view())
 }
 
 #[tauri::command]
@@ -541,7 +572,7 @@ pub fn table_add_patch(
     }
     live.read(addr, bytes.len())
         .ok_or_else(|| format!("{address} can't be read in this game."))?;
-    Ok(add_entry(
+    add_entry(
         &live,
         label,
         addr,
@@ -549,7 +580,8 @@ pub fn table_add_patch(
             bytes,
             patch_id: None,
         },
-    ))
+    );
+    Ok(live.table_view())
 }
 
 #[tauri::command]
@@ -607,6 +639,11 @@ pub fn table_set_hotkey(
     hotkey: Option<String>,
 ) -> Res<Vec<EntryView>> {
     let live = state.live()?;
+    set_hotkey(&app, &live, id, hotkey)?;
+    Ok(live.table_view())
+}
+
+fn set_hotkey(app: &AppHandle, live: &Live, id: u32, hotkey: Option<String>) -> Res<()> {
     let shortcut = hotkey
         .as_deref()
         .map(|h| {
@@ -656,7 +693,50 @@ pub fn table_set_hotkey(
             }
         }
     }
-    Ok(live.table_view())
+    Ok(())
+}
+
+/// Add a saved trainer's cheats to the cheat table, located in the running
+/// game, with their hotkeys. Cheats already in the table are skipped.
+/// Returns what couldn't be added, one line per cheat.
+pub(crate) fn apply_profile(app: &AppHandle, live: &Live, profile: &Profile) -> Vec<String> {
+    let modules = match live.session.modules() {
+        Ok(m) => m,
+        Err(e) => return vec![e],
+    };
+    *live.modules.lock().unwrap() = modules.clone();
+    let mut problems = Vec::new();
+    for cheat in &profile.cheats {
+        let found = match cheat.resolve(&live.session, &modules) {
+            Ok(r) => r,
+            Err(e) => {
+                problems.push(format!("{}: {e}", cheat.name));
+                continue;
+            }
+        };
+        let present = live.table.lock().unwrap().entries.iter().any(|e| {
+            e.address == found.address
+                && matches!(&e.kind, Kind::Patch { bytes, .. } if *bytes == found.patched)
+        });
+        if present {
+            continue;
+        }
+        let id = add_entry(
+            live,
+            cheat.name.clone(),
+            found.address,
+            Kind::Patch {
+                bytes: found.patched,
+                patch_id: None,
+            },
+        );
+        if let Some(h) = cheat.hotkey.clone().filter(|h| !h.trim().is_empty())
+            && let Err(e) = set_hotkey(app, live, id, Some(h))
+        {
+            problems.push(format!("{}: {e}", cheat.name));
+        }
+    }
+    problems
 }
 
 /// Global hotkey pressed: toggle the matching entry.

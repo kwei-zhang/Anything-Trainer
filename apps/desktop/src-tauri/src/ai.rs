@@ -1,0 +1,650 @@
+//! AI provider settings, API keys, saved trainers and the AI trainer builder.
+//!
+//! API keys go straight from the Settings form into the system credential
+//! store. They are never sent back to the interface, written to the
+//! settings file or logged.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use at_agent::llm::{BoxFuture, ProviderKind};
+use at_agent::providers::{self, ProviderConfig};
+use at_agent::tools::{Emitter, GameAccess, GameInfo};
+use at_agent::{Agent, Ask, Cancel, Event, Reply, Tools, UserPort};
+use at_core::guard::Verdict;
+use at_core::memory::{MemorySource, Module};
+use at_core::profile::{Profile, ProfileStore};
+use at_mem::Writer;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter as _, Manager, State};
+use tokio::sync::{Mutex as AsyncMutex, oneshot};
+
+use crate::trainer::{EntryView, Live, TrainerState};
+
+type Res<T> = Result<T, String>;
+
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// Longest wait for a model test.
+const TEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Settings {
+    #[serde(default)]
+    selected: Option<ProviderKind>,
+    #[serde(default)]
+    providers: Vec<ProviderConfig>,
+}
+
+impl Settings {
+    fn config(&self, kind: ProviderKind) -> ProviderConfig {
+        self.providers
+            .iter()
+            .find(|c| c.kind == kind)
+            .cloned()
+            .unwrap_or_else(|| {
+                let c = ProviderConfig::new(kind, kind.default_model());
+                if kind == ProviderKind::Anthropic {
+                    c.with_effort("high")
+                } else {
+                    c
+                }
+            })
+    }
+}
+
+pub struct AiState {
+    settings_path: PathBuf,
+    profiles: ProfileStore,
+    settings: Mutex<Settings>,
+    run: Mutex<Option<Arc<Run>>>,
+}
+
+impl AiState {
+    pub fn load(config_dir: PathBuf, data_dir: PathBuf) -> Self {
+        let settings_path = config_dir.join("ai-settings.json");
+        let settings = std::fs::read(&settings_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        AiState {
+            settings_path,
+            profiles: ProfileStore::new(data_dir.join("profiles")),
+            settings: Mutex::new(settings),
+            run: Mutex::new(None),
+        }
+    }
+
+    fn save(&self, settings: &Settings) -> Res<()> {
+        let dir = self
+            .settings_path
+            .parent()
+            .ok_or("The settings folder is missing.")?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
+        let tmp = self.settings_path.with_extension("json.tmp");
+        let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, json).map_err(|e| format!("Couldn't save the settings: {e}"))?;
+        std::fs::rename(&tmp, &self.settings_path)
+            .map_err(|e| format!("Couldn't save the settings: {e}"))
+    }
+
+    fn current_run(&self) -> Option<Arc<Run>> {
+        self.run.lock().unwrap().clone()
+    }
+}
+
+fn key(kind: ProviderKind) -> Res<Option<String>> {
+    at_mem::get_secret(kind.key_name())
+}
+
+// ---------- provider settings ----------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderView {
+    kind: ProviderKind,
+    label: &'static str,
+    config: ProviderConfig,
+    has_key: bool,
+    needs_key: bool,
+    default_base_url: &'static str,
+    default_model: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    selected: Option<ProviderKind>,
+    providers: Vec<ProviderView>,
+    /// Where keys are kept, for the Settings page.
+    key_store: &'static str,
+}
+
+fn settings_view(state: &AiState) -> SettingsView {
+    let settings = state.settings.lock().unwrap().clone();
+    SettingsView {
+        selected: settings.selected,
+        providers: ProviderKind::ALL
+            .iter()
+            .map(|&kind| ProviderView {
+                kind,
+                label: kind.label(),
+                config: settings.config(kind),
+                has_key: key(kind).ok().flatten().is_some(),
+                needs_key: kind.needs_key(),
+                default_base_url: kind.default_base_url(),
+                default_model: kind.default_model(),
+            })
+            .collect(),
+        key_store: if cfg!(windows) {
+            "Windows Credential Manager"
+        } else {
+            "memory only (development build)"
+        },
+    }
+}
+
+fn clean(mut config: ProviderConfig) -> Res<ProviderConfig> {
+    config.model = config.model.trim().to_string();
+    config.base_url = config
+        .base_url
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty());
+    if let Some(url) = &config.base_url
+        && !(url.starts_with("https://") || url.starts_with("http://"))
+    {
+        return Err("The address must start with https:// or http://.".into());
+    }
+    config.effort = config.effort.filter(|e| !e.is_empty());
+    if let Some(e) = &config.effort
+        && !EFFORTS.contains(&e.as_str())
+    {
+        return Err(format!("Effort must be one of {}.", EFFORTS.join(", ")));
+    }
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn ai_settings(state: State<'_, AiState>) -> SettingsView {
+    settings_view(&state)
+}
+
+/// Save one provider's settings, and make it the one in use if `select`.
+#[tauri::command]
+pub fn ai_save_provider(
+    state: State<'_, AiState>,
+    config: ProviderConfig,
+    select: bool,
+) -> Res<SettingsView> {
+    let config = clean(config)?;
+    if config.kind == ProviderKind::Compatible && config.base_url.is_none() {
+        return Err("Enter the endpoint's address, like http://localhost:11434/v1.".into());
+    }
+    {
+        let mut settings = state.settings.lock().unwrap();
+        let mut next = settings.clone();
+        next.providers.retain(|c| c.kind != config.kind);
+        if select {
+            next.selected = Some(config.kind);
+        }
+        next.providers.push(config);
+        state.save(&next)?;
+        *settings = next;
+    }
+    Ok(settings_view(&state))
+}
+
+#[tauri::command]
+pub fn ai_set_key(state: State<'_, AiState>, kind: ProviderKind, key: String) -> Res<SettingsView> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("Paste a key first.".into());
+    }
+    if key.chars().any(char::is_whitespace) {
+        return Err("That doesn't look like a key: it contains spaces.".into());
+    }
+    at_mem::set_secret(kind.key_name(), key)?;
+    Ok(settings_view(&state))
+}
+
+#[tauri::command]
+pub fn ai_delete_key(state: State<'_, AiState>, kind: ProviderKind) -> Res<SettingsView> {
+    at_mem::delete_secret(kind.key_name())?;
+    Ok(settings_view(&state))
+}
+
+/// The models a provider offers, using the form's (maybe unsaved) address.
+#[tauri::command]
+pub async fn ai_list_models(config: ProviderConfig) -> Res<Vec<String>> {
+    let config = clean(config)?;
+    providers::list_models(&config, key(config.kind)?)
+        .await
+        .map_err(|e| e.message)
+}
+
+/// Check the model can call tools, which the trainer builder needs.
+#[tauri::command]
+pub async fn ai_test_model(config: ProviderConfig) -> Res<String> {
+    let config = clean(config)?;
+    let provider = providers::build(&config, key(config.kind)?).map_err(|e| e.message)?;
+    match tokio::time::timeout(TEST_TIMEOUT, providers::self_test(&*provider)).await {
+        Err(_) => Err("The model didn't answer within two minutes.".into()),
+        Ok(Err(e)) => Err(e.message),
+        Ok(Ok(())) => Ok(format!(
+            "{} called a tool correctly. It's ready to build trainers.",
+            config.model
+        )),
+    }
+}
+
+// ---------- the trainer builder ----------
+
+/// The attached game, for the AI's tools.
+struct LiveGame {
+    live: Arc<Live>,
+    info: GameInfo,
+}
+
+impl GameAccess for LiveGame {
+    fn info(&self) -> GameInfo {
+        self.info.clone()
+    }
+
+    fn memory(&self) -> &dyn MemorySource {
+        &self.live.session
+    }
+
+    fn modules(&self) -> Res<Vec<Module>> {
+        let modules = self.live.session.modules()?;
+        *self.live.modules.lock().unwrap() = modules.clone();
+        Ok(modules)
+    }
+
+    fn apply_patch(&self, addr: u64, bytes: &[u8], label: &str) -> Res<u32> {
+        self.live.session.apply_patch(addr, bytes, label)
+    }
+
+    fn revert_patch(&self, id: u32) -> Res<()> {
+        self.live.session.revert_patch(id)
+    }
+
+    fn find_writers(
+        &self,
+        addr: u64,
+        size: usize,
+        duration: Duration,
+        cancel: &AtomicBool,
+    ) -> Res<Vec<Writer>> {
+        self.live.session.find_writers(addr, size, duration, cancel)
+    }
+}
+
+fn game_info(live: &Live) -> GameInfo {
+    let info = live.session.info();
+    GameInfo {
+        name: live.game.name.clone(),
+        exe: info.name.clone(),
+        arch: info.arch.clone(),
+        engine: live.game.engine.clone().unwrap_or_else(|| "Unknown".into()),
+        verdict: match info.verdict {
+            Verdict::Allowed => "Allowed (single-player, no anti-cheat)".into(),
+            Verdict::OfflineOnly => {
+                "Offline-only (has online modes; it is cut off from the internet and its anti-cheat isn't running)".into()
+            }
+            Verdict::Blocked => "Blocked".into(),
+        },
+    }
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct AskEvent {
+    id: u32,
+    #[serde(flatten)]
+    ask: Ask,
+}
+
+#[derive(Serialize, Clone)]
+struct AskClosed {
+    id: u32,
+}
+
+/// Questions to the player travel as events; answers come back through
+/// `agent_answer`.
+struct Port {
+    app: AppHandle,
+    next: AtomicU32,
+    pending: Mutex<HashMap<u32, oneshot::Sender<Reply>>>,
+}
+
+impl Port {
+    /// Withdraw every open question; each one gets `Cancelled`.
+    fn cancel_all(&self) {
+        self.pending.lock().unwrap().clear();
+    }
+}
+
+/// Removes the question when its future ends or is dropped.
+struct Withdraw<'a> {
+    port: &'a Port,
+    id: u32,
+}
+
+impl Drop for Withdraw<'_> {
+    fn drop(&mut self) {
+        self.port.pending.lock().unwrap().remove(&self.id);
+        let _ = self
+            .port
+            .app
+            .emit("agent-ask-closed", AskClosed { id: self.id });
+    }
+}
+
+impl UserPort for Port {
+    fn ask(&self, ask: Ask) -> BoxFuture<'_, Reply> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().unwrap().insert(id, tx);
+        let _ = self.app.emit("agent-ask", AskEvent { id, ask });
+        Box::pin(async move {
+            let _withdraw = Withdraw { port: self, id };
+            rx.await.unwrap_or(Reply::Cancelled)
+        })
+    }
+}
+
+struct Run {
+    generation: u64,
+    agent: Arc<AsyncMutex<Agent>>,
+    tools: Arc<Tools>,
+    cancel: Arc<Cancel>,
+    port: Arc<Port>,
+    view: AgentView,
+}
+
+impl Run {
+    fn stop(&self) {
+        self.cancel.cancel();
+        self.port.cancel_all();
+    }
+
+    /// Run one message from the player in the background.
+    fn spawn(self: &Arc<Self>, text: String) -> Res<()> {
+        let mut agent = Arc::clone(&self.agent)
+            .try_lock_owned()
+            .map_err(|_| "The AI is still working. Wait for it, or press Stop.".to_string())?;
+        self.cancel.reset();
+        let cancel = Arc::clone(&self.cancel);
+        tauri::async_runtime::spawn(async move {
+            agent.send(text, &cancel).await;
+        });
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentView {
+    provider: &'static str,
+    model: String,
+    /// The saved trainer new cheats go into.
+    profile_id: String,
+    cheats: usize,
+}
+
+/// The game ended or was detached: stop the AI and forget its session.
+pub(crate) fn session_ended(app: &AppHandle) {
+    let run = app.state::<AiState>().run.lock().unwrap().take();
+    if let Some(run) = run {
+        run.stop();
+    }
+}
+
+fn run_for(ai: &AiState, trainer: &TrainerState) -> Res<Arc<Run>> {
+    let live = trainer.live()?;
+    ai.current_run()
+        .filter(|r| r.generation == live.generation)
+        .ok_or_else(|| "Start the AI builder first.".to_string())
+}
+
+/// Start a new hunt on the attached game, replacing any earlier one.
+#[tauri::command]
+pub fn agent_start(
+    app: AppHandle,
+    ai: State<'_, AiState>,
+    trainer: State<'_, TrainerState>,
+    goal: String,
+) -> Res<AgentView> {
+    let live = trainer.live()?;
+    if goal.trim().is_empty() {
+        return Err("Say which cheat you want first.".into());
+    }
+    let kind = ai
+        .settings
+        .lock()
+        .unwrap()
+        .selected
+        .ok_or("Choose an AI provider in AI Provider settings first.")?;
+    let config = ai.settings.lock().unwrap().config(kind);
+    let provider = providers::build(&config, key(kind)?).map_err(|e| e.message)?;
+
+    if let Some(old) = ai.run.lock().unwrap().take() {
+        old.stop();
+        old.tools.revert_test_patches();
+    }
+    // New cheats join the game's saved trainer, if it has one.
+    let profile = ai
+        .profiles
+        .list()
+        .into_iter()
+        .find(|p| p.matches(&live.identity))
+        .unwrap_or_else(|| {
+            Profile::new(
+                live.game.clone(),
+                Some(format!("{}/{}", kind.key_name(), config.model)),
+            )
+        });
+    let view = AgentView {
+        provider: kind.label(),
+        model: config.model.clone(),
+        profile_id: profile.id.clone(),
+        cheats: profile.cheats.len(),
+    };
+    let info = game_info(&live);
+    let handle = app.clone();
+    let emit: Emitter = Arc::new(move |e: Event| {
+        let _ = handle.emit("agent-event", e);
+    });
+    let port = Arc::new(Port {
+        app: app.clone(),
+        next: AtomicU32::new(0),
+        pending: Mutex::new(HashMap::new()),
+    });
+    let game = Arc::new(LiveGame {
+        live: Arc::clone(&live),
+        info: info.clone(),
+    });
+    let tools = Arc::new(Tools::new(
+        game,
+        port.clone(),
+        ProfileStore::new(ai.profiles.dir()),
+        profile,
+        Arc::clone(&emit),
+    ));
+    let agent = Agent::new(provider, Arc::clone(&tools), &info, emit);
+    let run = Arc::new(Run {
+        generation: live.generation,
+        agent: Arc::new(AsyncMutex::new(agent)),
+        tools,
+        cancel: Arc::new(Cancel::default()),
+        port,
+        view: view.clone(),
+    });
+    *ai.run.lock().unwrap() = Some(Arc::clone(&run));
+    run.spawn(at_agent::prompt::kickoff(&goal))?;
+    Ok(view)
+}
+
+/// A follow-up message from the player.
+#[tauri::command]
+pub fn agent_send(
+    ai: State<'_, AiState>,
+    trainer: State<'_, TrainerState>,
+    text: String,
+) -> Res<()> {
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    run_for(&ai, &trainer)?.spawn(text.trim().to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Answer {
+    Done,
+    Yes,
+    No,
+    Text { text: String },
+    Cancel,
+}
+
+#[tauri::command]
+pub fn agent_answer(ai: State<'_, AiState>, id: u32, answer: Answer) -> Res<()> {
+    let run = ai.current_run().ok_or("The AI isn't running.")?;
+    let tx = run
+        .port
+        .pending
+        .lock()
+        .unwrap()
+        .remove(&id)
+        .ok_or("That question was already answered.")?;
+    let reply = match answer {
+        Answer::Done => Reply::Done,
+        Answer::Yes => Reply::Yes,
+        Answer::No => Reply::No,
+        Answer::Text { text } => Reply::Text(text.trim().to_string()),
+        Answer::Cancel => Reply::Cancelled,
+    };
+    let _ = tx.send(reply);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn agent_stop(ai: State<'_, AiState>) {
+    if let Some(run) = ai.current_run() {
+        run.stop();
+    }
+}
+
+/// Forget the conversation and undo the AI's test patches.
+#[tauri::command]
+pub fn agent_reset(ai: State<'_, AiState>) {
+    if let Some(run) = ai.run.lock().unwrap().take() {
+        run.stop();
+        run.tools.revert_test_patches();
+    }
+}
+
+/// The hunt on the attached game, if one was started.
+#[tauri::command]
+pub fn agent_state(ai: State<'_, AiState>, trainer: State<'_, TrainerState>) -> Option<AgentView> {
+    run_for(&ai, &trainer).ok().map(|r| AgentView {
+        cheats: r.tools.profile().cheats.len(),
+        ..r.view.clone()
+    })
+}
+
+// ---------- saved trainers ----------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheatView {
+    id: String,
+    name: String,
+    description: String,
+    hotkey: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileView {
+    id: String,
+    game: String,
+    engine: Option<String>,
+    cheats: Vec<CheatView>,
+    created_with: Option<String>,
+    created_at: u64,
+    /// Made for the attached game.
+    for_attached: bool,
+}
+
+#[tauri::command]
+pub fn profiles_list(ai: State<'_, AiState>, trainer: State<'_, TrainerState>) -> Vec<ProfileView> {
+    let live = trainer.live().ok();
+    ai.profiles
+        .list()
+        .into_iter()
+        .map(|p| ProfileView {
+            for_attached: live.as_ref().is_some_and(|l| p.matches(&l.identity)),
+            id: p.id,
+            game: p.game.name,
+            engine: p.game.engine,
+            cheats: p
+                .cheats
+                .into_iter()
+                .map(|c| CheatView {
+                    id: c.id,
+                    name: c.name,
+                    description: c.description,
+                    hotkey: c.hotkey,
+                })
+                .collect(),
+            created_with: p.created_with,
+            created_at: p.created_at,
+        })
+        .collect()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyView {
+    table: Vec<EntryView>,
+    problems: Vec<String>,
+}
+
+/// Put a saved trainer's cheats into the cheat table of the attached game.
+#[tauri::command]
+pub async fn profile_apply(
+    app: AppHandle,
+    ai: State<'_, AiState>,
+    trainer: State<'_, TrainerState>,
+    id: String,
+) -> Res<ApplyView> {
+    let live = trainer.live()?;
+    let profile = ai.profiles.load(&id)?;
+    if !profile.matches(&live.identity) {
+        return Err(format!(
+            "This trainer was made for {}, not the attached game.",
+            profile.game.name
+        ));
+    }
+    let problems = tauri::async_runtime::spawn_blocking({
+        let (app, live) = (app.clone(), Arc::clone(&live));
+        move || crate::trainer::apply_profile(&app, &live, &profile)
+    })
+    .await
+    .map_err(|e| format!("The task stopped unexpectedly: {e}"))?;
+    Ok(ApplyView {
+        table: live.table_view(),
+        problems,
+    })
+}
+
+#[tauri::command]
+pub fn profile_delete(ai: State<'_, AiState>, id: String) -> Res<()> {
+    ai.profiles.delete(&id)
+}
