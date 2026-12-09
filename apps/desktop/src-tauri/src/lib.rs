@@ -1,5 +1,7 @@
 //! Tauri shell of Anything-Trainer: wires the Rust crates to the React UI.
 
+mod trainer;
+
 use std::path::PathBuf;
 
 use at_core::steam::SteamClient;
@@ -34,7 +36,7 @@ fn get_app_info() -> AppInfo {
 }
 
 /// Where the Epic Games launcher keeps its install manifests.
-fn epic_manifest_dir() -> Option<PathBuf> {
+pub(crate) fn epic_manifest_dir() -> Option<PathBuf> {
     let program_data = std::env::var_os("ProgramData")?;
     let dir = PathBuf::from(program_data).join(r"Epic\EpicGamesLauncher\Data\Manifests");
     dir.is_dir().then_some(dir)
@@ -55,16 +57,52 @@ async fn analyze_game_folder(
 }
 
 pub fn run() {
+    let shortcuts = tauri_plugin_global_shortcut::Builder::new()
+        .with_handler(|app, shortcut, event| trainer::on_hotkey(app, shortcut, event.state()))
+        .build();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(shortcuts)
+        .manage(trainer::TrainerState::default())
         .setup(|app| {
             let cache = app.path().app_cache_dir().ok().map(|dir| dir.join("steam"));
             app.manage(SteamClient::new(cache));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_app_info, analyze_game_folder])
-        .run(tauri::generate_context!())
-        .expect("error while running Anything-Trainer");
+        .invoke_handler(tauri::generate_handler![
+            get_app_info,
+            analyze_game_folder,
+            trainer::list_game_processes,
+            trainer::attach_to_process,
+            trainer::detach_session,
+            trainer::session_state,
+            trainer::scan_first,
+            trainer::scan_next,
+            trainer::scan_reset,
+            trainer::scan_results,
+            trainer::read_values,
+            trainer::write_value,
+            trainer::read_bytes,
+            trainer::table_list,
+            trainer::table_add_value,
+            trainer::table_add_patch,
+            trainer::table_rename,
+            trainer::table_remove,
+            trainer::table_set_active,
+            trainer::table_set_hotkey,
+            trainer::list_modules,
+            trainer::pattern_scan,
+            trainer::offline_lock_status,
+            trainer::set_offline_lock,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Anything-Trainer")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                // Undo every patch before the process ends.
+                trainer::shutdown(app);
+            }
+        });
 }
 
 #[cfg(test)]

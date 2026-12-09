@@ -16,6 +16,7 @@ const PATHS = {
   computer: "M3 4h18v12H3zM8 20h8M12 16v4",
   sidebar: "M6 5h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3zM9 5v14",
   bolt: "M14 2 5 14h6l-1 8 9-12h-6z",
+  close: "M6 6l12 12M18 6L6 18",
 } as const;
 
 export type IconName = keyof typeof PATHS;

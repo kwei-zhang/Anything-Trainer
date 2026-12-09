@@ -1,15 +1,23 @@
 import { useState } from "react";
+import type { GameReport } from "./api";
 import { Icon, type IconName } from "./icons";
 import GamesPage from "./pages/GamesPage";
 import TrainerPage from "./pages/TrainerPage";
 import ProvidersPage from "./pages/ProvidersPage";
 import AboutPage from "./pages/AboutPage";
 
+/** What every page receives: the last checked game, and navigation. */
+export interface PageProps {
+  report: GameReport | null;
+  setReport: (report: GameReport | null) => void;
+  navigate: (pageId: string) => void;
+}
+
 interface PageDef {
   id: string;
   label: string;
   icon: IconName;
-  component: () => React.JSX.Element;
+  component: (props: PageProps) => React.JSX.Element;
 }
 
 // Sidebar groups. The HIG allows at most two levels, so groups hold pages directly.
@@ -35,6 +43,7 @@ const ALL_PAGES = GROUPS.flatMap((g) => g.pages);
 export default function App() {
   const [pageId, setPageId] = useState("games");
   const [sidebarVisible, setSidebarVisible] = useState(true);
+  const [report, setReport] = useState<GameReport | null>(null);
   const Page = (ALL_PAGES.find((p) => p.id === pageId) ?? ALL_PAGES[0]).component;
 
   return (
@@ -77,7 +86,7 @@ export default function App() {
           </button>
         </div>
         <div className="content">
-          <Page />
+          <Page report={report} setReport={setReport} navigate={setPageId} />
         </div>
       </main>
     </div>

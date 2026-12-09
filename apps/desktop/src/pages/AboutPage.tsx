@@ -10,7 +10,7 @@ const PHASES = [
   "Unreal route",
   "Hardening and reach",
 ];
-const CURRENT_PHASE = 1;
+const CURRENT_PHASE = 2;
 
 export default function AboutPage() {
   const [info, setInfo] = useState<AppInfo | null>(null);

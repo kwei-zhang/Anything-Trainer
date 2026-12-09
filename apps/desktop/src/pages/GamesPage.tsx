@@ -10,6 +10,7 @@ import {
   type SteamLookup,
   type Verdict,
 } from "../api";
+import type { PageProps } from "../App";
 import { Icon, type IconName } from "../icons";
 
 const VERDICTS: Record<Verdict, { tone: string; icon: IconName; name: string; text: string }> = {
@@ -56,15 +57,17 @@ type State =
   | { phase: "done"; report: GameReport }
   | { phase: "failed"; path: string; message: string };
 
-export default function GamesPage() {
-  const [state, setState] = useState<State>({ phase: "idle" });
+export default function GamesPage({ report, setReport, navigate }: PageProps) {
+  const [state, setState] = useState<State>(report ? { phase: "done", report } : { phase: "idle" });
 
   async function choose() {
     const path = await chooseGameFolder();
     if (!path) return;
     setState({ phase: "checking", path });
     try {
-      setState({ phase: "done", report: await analyzeGameFolder(path) });
+      const report = await analyzeGameFolder(path);
+      setState({ phase: "done", report });
+      setReport(report);
     } catch (e) {
       setState({ phase: "failed", path, message: String(e) });
     }
@@ -113,7 +116,11 @@ export default function GamesPage() {
         </div>
       )}
 
-      {state.phase === "done" ? <Report report={state.report} /> : <HowItWorks />}
+      {state.phase === "done" ? (
+        <Report report={state.report} onOpenTrainer={() => navigate("trainer")} />
+      ) : (
+        <HowItWorks />
+      )}
     </>
   );
 }
@@ -171,7 +178,7 @@ function steamText(steam: SteamLookup): string {
   }
 }
 
-function Report({ report }: { report: GameReport }) {
+function Report({ report, onOpenTrainer }: { report: GameReport; onOpenTrainer: () => void }) {
   const { identity, engine, local, steam, assessment } = report;
   const verdict = VERDICTS[assessment.verdict];
   const exe = identity.exeInfo;
@@ -242,13 +249,20 @@ function Report({ report }: { report: GameReport }) {
           })}
         </ul>
       </section>
-      <p className="footnote">
-        {assessment.verdict === "blocked"
-          ? "Anything Trainer won't build a trainer for this game."
-          : assessment.verdict === "offlineOnly"
-            ? `${verdict.text} Attaching to games arrives in Phase 2.`
-            : "Attaching to games arrives in Phase 2, and AI-built trainers in Phase 3."}
-      </p>
+      {assessment.verdict === "blocked" ? (
+        <p className="footnote">Anything Trainer won't attach to this game or build a trainer for it.</p>
+      ) : (
+        <div className="next-row">
+          <p className="footnote">
+            {assessment.verdict === "offlineOnly"
+              ? verdict.text
+              : "Start the game, then attach to it from the Trainer page."}
+          </p>
+          <button className="button primary small" onClick={onOpenTrainer}>
+            Open Trainer
+          </button>
+        </div>
+      )}
 
       <h2 className="section-header">Game</h2>
       <FactList facts={facts} />

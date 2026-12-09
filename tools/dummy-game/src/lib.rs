@@ -201,7 +201,8 @@ impl Game {
         format!(
             "world_static={:#x} world={:#x} player={:#x} inventory={:#x} \
              health={:#x} ammo={:#x} stamina={:#x} gold={:#x} \
-             offset_player={:#x} offset_inventory={:#x} offset_health={:#x} offset_gold={:#x}",
+             offset_player={:#x} offset_inventory={:#x} offset_health={:#x} offset_gold={:#x} \
+             fn_take_damage={:#x}",
             &WORLD as *const _ as usize,
             world as usize,
             player as usize,
@@ -214,6 +215,7 @@ impl Game {
             offset_of!(World, inventory),
             offset_of!(Player, health),
             offset_of!(Inventory, gold),
+            take_damage as *const () as usize,
         )
     }
 

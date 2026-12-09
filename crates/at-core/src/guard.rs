@@ -211,6 +211,64 @@ fn online_markers(scan: &FolderScan, engine: EngineKind) -> Vec<OnlineMarkerHit>
     hits
 }
 
+/// Proof that the guard approved a game folder moments ago. Only
+/// [`crate::authorize`] creates one, after checking the folder again, and
+/// attaching to a process requires it.
+#[derive(Debug, Clone)]
+pub struct GuardToken {
+    root: std::path::PathBuf,
+    game: String,
+    verdict: Verdict,
+    anticheats: Vec<String>,
+}
+
+impl GuardToken {
+    /// `None` for a blocked game.
+    pub(crate) fn issue(
+        id: &GameIdentity,
+        local: &LocalEvidence,
+        assessment: &Assessment,
+    ) -> Option<GuardToken> {
+        if assessment.verdict == Verdict::Blocked {
+            return None;
+        }
+        let mut anticheats: Vec<String> = local
+            .anticheat_files
+            .iter()
+            .map(|a| a.anticheat.clone())
+            .collect();
+        if let Some(ds) = &local.dataset {
+            anticheats.extend(ds.anticheats.iter().cloned());
+        }
+        anticheats.sort();
+        anticheats.dedup();
+        Some(GuardToken {
+            root: id.root.clone(),
+            game: id.name.clone(),
+            verdict: assessment.verdict,
+            anticheats,
+        })
+    }
+
+    /// The game's install folder. Only processes started from it may be attached.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
+    pub fn game(&self) -> &str {
+        &self.game
+    }
+
+    pub fn verdict(&self) -> Verdict {
+        self.verdict
+    }
+
+    /// Anti-cheats known to ship with the game.
+    pub fn anticheats(&self) -> &[String] {
+        &self.anticheats
+    }
+}
+
 /// The guard's decision.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
