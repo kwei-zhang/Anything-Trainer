@@ -1,6 +1,8 @@
 //! The system prompt. It is fixed for a session (game details included),
 //! so providers that cache prompts can reuse it on every turn.
 
+use at_core::engine::EngineKind;
+
 use crate::tools::GameInfo;
 
 pub fn system(game: &GameInfo) -> String {
@@ -20,7 +22,7 @@ Saved cheats are code patches found by a byte signature, so they keep working af
 # The scan route
 1. Find the value. Ask the player what it is now (or read it from their request), then scan_start with kind \"exact\" \
 (\"unknown\" for bars without a number). Ask the player to change it in game with ask_user (\"Spend some gold, then press Done\"), \
-then scan_next, until only a few results are left. Use i32 for whole numbers first and f32 for bars; try other types if nothing is found.
+then scan_next, until only a few results are left. Pick value types as the engine notes below say.
 2. Confirm the address: write_value a distinctive number to a candidate and ask the player whether the game shows it.
 3. Find the code: find_writers on the confirmed address, with an action that changes the value the way the cheat should prevent \
 (spending gold, taking damage, firing). Several writers can appear; the one whose count matches the player's actions and that \
@@ -28,6 +30,20 @@ subtracts or stores the value is usually right. disassemble around it to underst
 4. Test the cheat: patch_code. Usually replace the writing instruction with NOPs (90) of the same length, or change a subtraction. \
 Then ask the player to check in game. Revert and try another writer if it misbehaves.
 5. Save: make_signature on the patched instruction's address, then save_cheat with that module, pattern, offset and the patched bytes.
+
+# When the value isn't found
+The number on screen is often not the number in memory. If an exact scan finds nothing, or nothing survives scan_next, try in this order:
+- Other types: i32, then f32, then f64, then i64; i16 or u8 for small values in older games.
+- Scaled values: the shown value times 10, 100 or 1000 (money with cents, percentages, health shown rounded down).
+- Rounded floats: exact on a float already matches the shown value ±0.5; use \"between\" for values shown with fewer digits.
+- Shown as a bar or a fraction: scan_start \"unknown\", then increased / decreased / unchanged as the player acts.
+- Hidden or encrypted values (exact scans never match, even in the right type): the game stores an encoded copy. \
+Use \"unknown\" with changed / unchanged scans, then find the code that decodes it.
+Writers are often shared: one instruction may update the player's and the enemies' health. After patching, ask the player to check \
+that enemies still take damage; if not, look for a writer used only for the player, or compare the struct around it.
+
+# Engine notes
+{notes}
 
 # Rules
 - Single-player only. Never help with online play, anti-cheat, multiplayer advantages, or paid or server-stored currencies; \
@@ -42,6 +58,7 @@ if the player asks, say Anything Trainer doesn't do that.
         exe = game.exe,
         arch = game.arch,
         engine = game.engine,
+        notes = engine_notes(&game.engine),
     )
 }
 
@@ -51,4 +68,133 @@ pub fn kickoff(goal: &str) -> String {
         "The player wants: {}\nStart by calling game_info.",
         goal.trim()
     )
+}
+
+const ALL_ENGINES: [EngineKind; 11] = [
+    EngineKind::UnityMono,
+    EngineKind::UnityIl2cpp,
+    EngineKind::Unity,
+    EngineKind::Unreal,
+    EngineKind::Godot,
+    EngineKind::GameMaker,
+    EngineKind::RpgMakerMvMz,
+    EngineKind::RpgMakerRgss,
+    EngineKind::RenPy,
+    EngineKind::DotNetXna,
+    EngineKind::Native,
+];
+
+/// How the engine named by `label` (an [`EngineKind`] label, possibly
+/// followed by a version) stores values, and what that means for the hunt.
+pub fn engine_notes(label: &str) -> &'static str {
+    let kind = ALL_ENGINES
+        .into_iter()
+        .filter(|k| label.starts_with(k.label()))
+        .max_by_key(|k| k.label().len())
+        .unwrap_or(EngineKind::Native);
+    match kind {
+        EngineKind::UnityIl2cpp => UNITY_COMMON_IL2CPP,
+        EngineKind::UnityMono | EngineKind::Unity => UNITY_COMMON_MONO,
+        EngineKind::Unreal => UNREAL,
+        EngineKind::Godot => GODOT,
+        EngineKind::GameMaker => GAMEMAKER,
+        EngineKind::RpgMakerMvMz => RPGMAKER_MV,
+        EngineKind::RpgMakerRgss => RPGMAKER_RGSS,
+        EngineKind::RenPy => RENPY,
+        EngineKind::DotNetXna => DOTNET,
+        EngineKind::Native => NATIVE,
+    }
+}
+
+const UNITY_COMMON_IL2CPP: &str = "Unity (IL2CPP), C# compiled to native code in GameAssembly.dll.
+- Values are C# fields: int (i32) for gold, ammo and counts; float (f32) for health, stamina and timers; sometimes long (i64) or double (f64) for big currencies.
+- Objects don't move while a scene is loaded, but are recreated on scene or level changes, so confirm the address again after loading.
+- Games using Anti-Cheat Toolkit store ObscuredInt/ObscuredFloat values XORed with a key: exact scans find nothing. Use the hidden-values steps above.
+- Writers are in GameAssembly.dll, so code patches can be signed and saved as usual.";
+
+const UNITY_COMMON_MONO: &str = "Unity (Mono), C# compiled at run time by the Mono JIT.
+- Values are C# fields: int (i32) for gold, ammo and counts; float (f32) for health, stamina and timers; sometimes long (i64) or double (f64).
+- Objects don't move while a scene is loaded, but are recreated on scene or level changes.
+- Games using Anti-Cheat Toolkit store ObscuredInt/ObscuredFloat values XORed with a key: exact scans find nothing. Use the hidden-values steps above.
+- The game's own code is JIT-compiled into memory outside any module, so make_signature can't sign its writers and code patches can't be saved yet. \
+You can still find the value and test a patch this session; tell the player plainly that a saved cheat for this game needs the Unity support that is coming later.";
+
+const UNREAL: &str = "Unreal Engine, native C++ in the game's -Shipping.exe.
+- Health, stamina and damage are usually float (f32); money, ammo and item counts int32 (i32). Unreal 5 positions are double (f64).
+- Games built on the Gameplay Ability System keep each attribute as two floats side by side, BaseValue then CurrentValue; \
+the HUD shows CurrentValue. Both scan the same; the right one is the one whose writer runs when the value changes in play.
+- Objects don't move, but are recreated on level loads and respawns.
+- Writers are in the game executable, so code patches can be signed and saved. One writer often serves every character: check enemies still take damage.";
+
+const GODOT: &str = "Godot, scripts in GDScript run by Godot's interpreter.
+- GDScript numbers are 64-bit: whole numbers are i64 and decimals are f64. Scan i64 and f64 first, not i32/f32. (Games written in C# use i32/f32 instead.)
+- find_writers on a GDScript value returns the interpreter's generic code that runs every script, not game-specific code. \
+Never patch it: that breaks the whole game. For these games, confirm the address and tell the player that value cheats for script-driven \
+games can't be saved yet. Native engine code (physics, built-in nodes) can still be patched normally.";
+
+const GAMEMAKER: &str = "GameMaker.
+- Every GML number is a double (f64): scan f64 first, even for whole numbers like gold or lives. Some newer games use i64 for large counters.
+- Writers are GameMaker's generic variable code, shared by every object in the game. Never patch them: that breaks the game. \
+Confirm the address, then tell the player that value cheats for GameMaker games can't be saved yet.";
+
+const RPGMAKER_MV: &str = "RPG Maker MV / MZ, JavaScript running in NW.js (V8).
+- Numbers are JavaScript numbers. Players usually find gold, HP and stats as double (f64): scan f64 first. \
+If that fails, try i32 of twice the value (V8 stores small integers shifted left by one), then i32 of the value itself.
+- V8's garbage collector moves objects, so an address can change while playing; scan again if a confirmed address stops working.
+- Writers are V8's JIT code outside any module and shared by all scripts, so code patches can't be saved. \
+Confirm the address, then tell the player that cheats for RPG Maker MV/MZ can't be saved yet.";
+
+const RPGMAKER_RGSS: &str = "RPG Maker XP / VX / VX Ace, Ruby scripts (RGSS).
+- Ruby stores whole numbers tagged: a value n is kept as 2n+1. To find gold 500, scan i32 for 1001; after it changes to 350, scan_next exact 701. \
+Writing works the same way: write 2n+1.
+- Decimals are separate Ruby objects and are hard to find; prefer whole-number values.
+- Writers are the Ruby interpreter's generic code in the RGSS DLL, shared by every script. Never patch them. \
+Confirm the address, then tell the player that cheats for RGSS games can't be saved yet.";
+
+const RENPY: &str = "Ren'Py, Python scripts.
+- Python numbers are immutable objects: changing gold creates a new object somewhere else, so scan_next rarely keeps the right address, \
+and small numbers (-5 to 256) are shared by the whole game, so writing to one changes every use of that number and can crash the game.
+- Don't write to small values. Tell the player memory cheats don't work well for Ren'Py games; Ren'Py's own developer console \
+(Shift+O, when the game allows it) is the reliable way to change variables.";
+
+const DOTNET: &str = "XNA / FNA / MonoGame, C# on the .NET runtime.
+- Values are C# fields: int (i32) for counts and money, float (f32) for health and positions, sometimes long (i64) or double (f64).
+- The .NET garbage collector moves objects, so a confirmed address can change during play; scan again if it stops working.
+- The game's code is JIT-compiled outside any module, so make_signature can't sign its writers and code patches can't be saved yet. \
+Test what you can this session and tell the player plainly that saved cheats for this game need support that is coming later.";
+
+const NATIVE: &str = "Custom engine, native code.
+- Usually int32 (i32) for money, ammo and counts and float (f32) for health and bars; older games may use i16 or u8; some use double (f64).
+- Money with cents and percentages are often stored times 100 or 10.
+- Values stay at one address until their object is freed (level loads, respawns).
+- Writers are in the game's own modules, so code patches can be signed and saved.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_follow_the_engine_label() {
+        assert!(engine_notes("Godot 4.2").contains("64-bit"));
+        assert!(engine_notes("Unity (IL2CPP) 2022.3.21f1").contains("GameAssembly.dll"));
+        assert!(engine_notes("Unity (Mono) 2021.3").contains("Mono JIT"));
+        assert!(engine_notes("Unity 2019.4").contains("Mono JIT"));
+        assert!(engine_notes("RPG Maker XP / VX / VX Ace").contains("2n+1"));
+        assert!(engine_notes("GameMaker").contains("double (f64)"));
+        assert!(engine_notes("Unknown").contains("Custom engine"));
+    }
+
+    #[test]
+    fn the_prompt_includes_the_engine_notes() {
+        let game = GameInfo {
+            name: "Dome".into(),
+            exe: "Dome.exe".into(),
+            arch: "x64".into(),
+            engine: "Godot 4.2".into(),
+            verdict: "Allowed".into(),
+        };
+        let prompt = system(&game);
+        assert!(prompt.contains("GDScript numbers are 64-bit"));
+        assert!(!prompt.contains("Ruby"));
+    }
 }
