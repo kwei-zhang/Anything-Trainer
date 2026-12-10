@@ -291,6 +291,70 @@ pub async fn list_game_processes(root: PathBuf) -> Res<Vec<ProcessInfo>> {
     blocking(move || Ok(at_mem::game_processes(&root))).await
 }
 
+/// What [`find_game_process`] found running.
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum GameSearch {
+    NotRunning,
+    /// The file names make plain which process is the game.
+    Found {
+        process: ProcessInfo,
+    },
+    /// Several processes could be the game, best guess first. Crash
+    /// handlers and installers are already left out.
+    Unsure {
+        processes: Vec<ProcessInfo>,
+    },
+}
+
+/// `path` relative to `root`, comparing case-insensitively as Windows does.
+pub(crate) fn relative_to(path: &str, root: &std::path::Path) -> PathBuf {
+    let norm = |s: &str| s.replace('/', "\\");
+    let root = norm(&root.to_string_lossy());
+    let root = root.trim_end_matches('\\');
+    let path = norm(path);
+    match path.get(..root.len()) {
+        Some(head) if head.eq_ignore_ascii_case(root) => PathBuf::from(
+            path[root.len()..]
+                .trim_start_matches('\\')
+                .replace('\\', "/"),
+        ),
+        _ => PathBuf::from(path.replace('\\', "/")),
+    }
+}
+
+/// The game's processes, sorted by how [`at_core::pick`] judges them.
+pub(crate) fn search_game(
+    root: &std::path::Path,
+    main_exe: Option<&std::path::Path>,
+) -> GameSearch {
+    use at_core::pick::{Pick, Running, pick_game_process};
+    let procs = at_mem::game_processes(root);
+    let running: Vec<Running> = procs
+        .iter()
+        .map(|p| Running {
+            pid: p.pid,
+            rel: relative_to(&p.path, root),
+        })
+        .collect();
+    let by_pid = |pid: u32| procs.iter().find(|p| p.pid == pid).cloned();
+    match pick_game_process(&running, main_exe) {
+        Pick::None => GameSearch::NotRunning,
+        Pick::One(pid) => by_pid(pid).map_or(GameSearch::NotRunning, |process| GameSearch::Found {
+            process,
+        }),
+        Pick::Unsure(pids) => GameSearch::Unsure {
+            processes: pids.into_iter().filter_map(by_pid).collect(),
+        },
+    }
+}
+
+/// Look for the running game, the way a stand-alone trainer waits for it.
+#[tauri::command]
+pub async fn find_game_process(root: PathBuf, main_exe: Option<PathBuf>) -> Res<GameSearch> {
+    blocking(move || Ok(search_game(&root, main_exe.as_deref()))).await
+}
+
 #[tauri::command]
 pub async fn attach_to_process(
     app: AppHandle,

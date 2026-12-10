@@ -7,7 +7,6 @@ import {
   type GameReport,
   type NameSource,
   type Store,
-  type SteamLookup,
   type Verdict,
 } from "../api";
 import type { PageProps } from "../App";
@@ -47,9 +46,6 @@ const NAME_SOURCES: Record<NameSource, string> = {
   executable: "Executable details",
   folderName: "Folder name",
 };
-
-/** Steam categories that matter to the guard, in display order. */
-const RELEVANT_CATEGORIES = [2, 1, 49, 36, 47, 37, 9, 38, 48, 39, 27, 20, 8];
 
 type State =
   | { phase: "idle" }
@@ -162,24 +158,8 @@ function storeText(store: Store): string {
   }
 }
 
-function steamText(steam: SteamLookup): string {
-  switch (steam.status) {
-    case "notSteam":
-      return "Not a Steam game";
-    case "unavailable":
-      return `Unavailable: ${steam.reason}`;
-    case "found": {
-      const shown = RELEVANT_CATEGORIES.flatMap(
-        (id) => steam.info.categories.find((c) => c.id === id)?.description ?? [],
-      );
-      const text = shown.length ? shown.join(", ") : "No play-mode categories listed";
-      return steam.stale ? `${text} (saved copy)` : text;
-    }
-  }
-}
-
 function Report({ report, onOpenTrainer }: { report: GameReport; onOpenTrainer: () => void }) {
-  const { identity, engine, local, steam, assessment } = report;
+  const { identity, engine, local, assessment } = report;
   const verdict = VERDICTS[assessment.verdict];
   const exe = identity.exeInfo;
   const subtitle = [storeText(identity.store), engine.label, exe?.arch.toUpperCase()]
@@ -196,29 +176,6 @@ function Report({ report, onOpenTrainer }: { report: GameReport; onOpenTrainer: 
   if (exe?.companyName) facts.push(["Publisher", exe.companyName]);
   facts.push(["Engine", engine.version ? `${engine.label} ${engine.version}` : engine.label]);
   if (engine.evidence.length) facts.push(["Engine files", engine.evidence.join(", ")]);
-
-  const evidence: [string, string][] = [
-    [
-      "Anti-cheat files",
-      local.anticheatFiles.length
-        ? local.anticheatFiles.map((a) => `${a.anticheat} (${a.path})`).join(", ")
-        : "None found",
-    ],
-    [
-      "Anti-cheat list",
-      local.dataset
-        ? `${local.dataset.anticheats.join(", ")}, matched by ${local.dataset.matchedBy}`
-        : "Not listed",
-    ],
-    ["Steam categories", steamText(steam)],
-    [
-      "Online libraries",
-      local.onlineMarkers.length
-        ? local.onlineMarkers.map((m) => `${m.library} (${m.path})`).join(", ")
-        : "None found",
-    ],
-  ];
-  if (local.deny) evidence.unshift(["Deny list", `${local.deny.name}, matched by ${local.deny.matchedBy}`]);
 
   return (
     <>
@@ -267,8 +224,6 @@ function Report({ report, onOpenTrainer }: { report: GameReport; onOpenTrainer: 
       <h2 className="section-header">Game</h2>
       <FactList facts={facts} />
 
-      <h2 className="section-header">Evidence</h2>
-      <FactList facts={evidence} />
       {local.scanTruncated && (
         <p className="footnote">The folder is very large, so only part of it was checked.</p>
       )}

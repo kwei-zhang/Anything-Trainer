@@ -283,6 +283,17 @@ export interface ProcessInfo {
   path: string;
 }
 
+/** What the app found when it looked for the running game. */
+export type GameSearch =
+  | { status: "notRunning" }
+  | { status: "found"; process: ProcessInfo }
+  | { status: "unsure"; processes: ProcessInfo[] };
+
+export interface AiPick {
+  pid: number | null;
+  note: string;
+}
+
 export interface SessionView {
   pid: number;
   name: string;
@@ -344,6 +355,8 @@ function call<T>(command: string, args: Record<string, unknown>, mock: () => T |
 export const trainer = {
   processes: (root: string) =>
     call<ProcessInfo[]>("list_game_processes", { root }, () => mock.processes(root)),
+  findGame: (root: string, mainExe: string | null) =>
+    call<GameSearch>("find_game_process", { root, mainExe }, () => mock.findGame(root)),
   attach: (root: string, pid: number) =>
     call<SessionView>("attach_to_process", { root, pid }, () => mock.attach(root, pid)),
   detach: () => call<string[]>("detach_session", {}, () => mock.detach()),
@@ -503,6 +516,8 @@ export const ai = {
   deleteKey: (kind: ProviderKind) => call<AiSettings>("ai_delete_key", { kind }, () => aiMock.setKey(kind, null)),
   listModels: (config: ProviderConfig) => call<string[]>("ai_list_models", { config }, () => aiMock.models(config)),
   testModel: (config: ProviderConfig) => call<string>("ai_test_model", { config }, () => aiMock.test(config)),
+  pickProcess: (root: string, mainExe: string | null) =>
+    call<AiPick>("ai_pick_process", { root, mainExe }, () => mock.aiPick(root)),
 };
 
 export const agent = {
@@ -580,6 +595,16 @@ const mock = (() => {
       const report = MOCK_REPORTS.find((r) => r.identity.root === root);
       const exeName = (report?.identity.mainExe ?? "Game.exe").split("/").pop()!;
       return [{ pid: 4242, name: exeName, path: `${root}\\${exeName}` }];
+    },
+    // The preview's game runs beside a launcher, so the AI step is shown.
+    findGame(root: string): GameSearch {
+      const game = this.processes(root)[0];
+      const launcher = { pid: 4100, name: "Launcher.exe", path: `${root}\\Launcher.exe` };
+      return { status: "unsure", processes: [game, launcher] };
+    },
+    async aiPick(root: string): Promise<AiPick> {
+      await new Promise((r) => setTimeout(r, 900));
+      return { pid: this.processes(root)[0].pid, note: "" };
     },
     attach(root: string, pid: number): SessionView {
       const report = MOCK_REPORTS.find((r) => r.identity.root === root);

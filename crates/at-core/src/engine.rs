@@ -111,7 +111,9 @@ pub fn find_main_exe(scan: &FolderScan) -> Option<PathBuf> {
         .map(|f| f.path.clone())
 }
 
-fn is_game_exe_candidate(path: &Path) -> bool {
+/// False for executables that ship with games but are not the game: crash
+/// handlers, installers, redistributables, anti-cheat services.
+pub fn is_game_exe_candidate(path: &Path) -> bool {
     let name = file_name_lower(path);
     if NOT_GAME_EXES.contains(&name.as_str()) || NOT_GAME_WORDS.iter().any(|w| name.contains(w)) {
         return false;

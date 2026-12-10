@@ -1,6 +1,6 @@
 # Anything-Trainer: project plan
 
-Status: Phases 0 to 3 are built: scaffold, guard and detection, memory engine and runtime, and the AI agent with the scan route. Phases 4 to 6 are not implemented yet.
+Status: Phases 0 to 3 are built: scaffold, guard and detection, memory engine and runtime, and the AI agent with the scan route. Since then the trainer attaches to the game by itself, and the AI gets engine-specific search notes (see "Built after Phase 3"). The next phase, a hands-free hunt and FLiNG-style trainer, is proposed under "Next phase" and not started. Phases 4 to 6 are not implemented yet.
 
 ## Goal
 
@@ -129,6 +129,21 @@ The deny list always wins over other evidence.
 - Saved trainers are JSON files in the app's data folder, one per game, with `aob_patch` cheats only. A cheat is checked against the game's current bytes before it is saved and every time it is loaded.
 - Settings offers each provider's models in a dropdown with "Other model id…" for anything else, saves the key to Windows Credential Manager, and runs the tool-call self-test before a model is used. Model tags from the agent test set and a second, cheaper model for light tasks are not built yet.
 
+**Built after Phase 3:**
+- The Games page shows the verdict, its reasons and the game's facts, but no longer lists the guard's raw evidence. The guard still gathers and uses it.
+- The Trainer page waits for the game and attaches by itself, like a stand-alone trainer. It finds the game's process in three steps:
+  1. **By file name** (`at_core::pick`): crash handlers, installers and anti-cheat services are left out. If the main executable is running, or only one possible game process is left, that's the game.
+  2. **By AI** (`at_agent::pick`): when more than one process is left, the selected provider is asked once, after a fresh guard check.
+  3. **By the player:** when there's no provider, or the AI can't tell, the player chooses.
+
+  It doesn't re-attach to a process it detached from; a restarted game is picked up again.
+- The AI's system prompt carries notes for the game's engine (`at_agent::prompt::engine_notes`):
+  - which value types to scan first: 64-bit numbers in Godot, doubles in GameMaker and RPG Maker MV/MZ, Ruby's 2n+1 integers in RGSS games;
+  - which engines move values in memory: V8, .NET, Python;
+  - where code patches can't be saved, or must never be made: JIT code outside any module (Unity Mono, .NET, V8), and script interpreters (GDScript, GML, Ruby, Python).
+
+  A general section covers values that don't match the screen: other types, values stored times 10, 100 or 1000, rounded floats, bars, encrypted values, and writers shared by the player and enemies.
+
 **Trainer profile:** a JSON file with the game identity (name, Steam app id, exe hash, engine) and a list of cheats. Each cheat has one declarative implementation type: `aob_patch`, `code_hook`, `pointer_path`, `unity_field` or `ue_property`. Profiles contain no free-form scripts, which keeps them auditable and keeps the guard in control.
 
 ## Repo layout
@@ -163,6 +178,25 @@ Each phase ends in something that runs on a Windows PC.
 | 6. Hardening and reach | Auto-repair after game updates, 32-bit code patches, script-engine games, `.CT` import/export, in-game overlay, code signing |
 
 Work starts with Phases 0 to 2, with a stop at the end of each phase to try the build on Windows.
+
+### Next phase (proposed, not started)
+
+Goal: the player types one sentence ("infinite money") and the AI builds the cheat without asking them to spend gold or take damage. The result is a trainer in the style of FLiNG's: options on hotkeys rather than a cheat table.
+
+FLiNG builds each trainer by hand, with Cheat Engine-style hunting. What ships is a set of code hooks found by byte signature, a list of options on Num / Ctrl+Num / Alt+Num hotkeys, and automatic attach to the game. The option kinds are toggles, multipliers, "Edit" values and one-shot actions. This app has the automatic attach; the rest is this phase.
+
+Proposed pieces:
+1. **Seeing the game.** A tool that captures the game window, so a vision-capable model can read values from the HUD itself. Messages gain image parts in every provider adapter. Providers without vision fall back to asking the player.
+2. **Narrowing without the player.** A probe tool that writes a test value to a group of candidate addresses, captures the screen, and restores the originals. The AI halves the candidates until the HUD shows the test value. Scans for unchanged values over time prune the rest.
+3. **Finding code without the player.** A "find what accesses" variant of `find_writers`, using read/write breakpoints. HUD code reads the value every frame, so no action in game is needed.
+4. **Capture hooks.** A new `capture_hook` cheat type: a code cave stores the address the hooked instruction uses. The trainer then holds that value ("Infinite Gold") or sets it once ("Edit Gold"). It survives restarts like `aob_patch`. A first version of the cave builder was written and tested, then set aside until this phase is agreed.
+5. **FLiNG-style trainer page.** One sentence box and the saved options with hotkeys, Num1 onward by default. The scanner, cheat table and patch editor move to a collapsed Advanced section. Multipliers ("Damage ×2") come after capture hooks.
+6. **Engine symbol routes** (today's Phases 4 and 5) remove scanning altogether: IL2CPP metadata gives method addresses and field offsets with nothing injected, Mono needs calls into the Mono runtime, and Unreal uses reflection. These are also the only way to save cheats for the engines whose code lives outside any module (see the engine notes above).
+
+Open decisions before starting:
+- Which comes first: screen reading and probing (pieces 1 to 4, any engine), or the engine symbol routes (piece 6).
+- Whether screenshots of the game may be sent to the AI provider, and whether test writes need the per-session permission prompt.
+- Which engines matter most for the first test games.
 
 ## Verification
 

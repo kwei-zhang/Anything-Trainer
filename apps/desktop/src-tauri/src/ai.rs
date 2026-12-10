@@ -252,6 +252,87 @@ pub async fn ai_test_model(config: ProviderConfig) -> Res<String> {
     }
 }
 
+// ---------- picking the game's process ----------
+
+/// Longest wait for the AI to pick the game's process.
+const PICK_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPick {
+    /// The process the AI chose, if it chose one.
+    pid: Option<u32>,
+    /// Why there is no choice, for the player.
+    note: String,
+}
+
+/// Ask the selected AI provider which running process is the game, when
+/// the file names alone leave more than one. The guard checks the folder
+/// first, so the AI never hears about a blocked game.
+#[tauri::command]
+pub async fn ai_pick_process(
+    ai: State<'_, AiState>,
+    steam: State<'_, at_core::steam::SteamClient>,
+    root: PathBuf,
+    main_exe: Option<PathBuf>,
+) -> Res<AiPick> {
+    let none = |note: &str| {
+        Ok(AiPick {
+            pid: None,
+            note: note.into(),
+        })
+    };
+    let selected = ai.settings.lock().unwrap().selected;
+    let Some(kind) = selected else {
+        return none("No AI provider is set up, so choose the game yourself.");
+    };
+    let (report, token) =
+        at_core::authorize(&root, crate::epic_manifest_dir().as_deref(), &steam).await?;
+    if token.is_none() {
+        return Err(format!(
+            "The guard blocked {}.",
+            report.findings.identity.name
+        ));
+    }
+    let crate::trainer::GameSearch::Unsure { processes } =
+        crate::trainer::search_game(&root, main_exe.as_deref())
+    else {
+        return none("The game's processes changed. Choose Refresh.");
+    };
+    let config = ai.settings.lock().unwrap().config(kind);
+    let provider = match providers::build(&config, key(kind)?) {
+        Ok(p) => p,
+        Err(e) => return none(&format!("The AI couldn't be asked: {}", e.message)),
+    };
+    let hints: Vec<at_agent::pick::ProcessHint> = processes
+        .iter()
+        .map(|p| at_agent::pick::ProcessHint {
+            pid: p.pid,
+            path: crate::trainer::relative_to(&p.path, &root)
+                .to_string_lossy()
+                .into_owned(),
+        })
+        .collect();
+    let identity = &report.findings.identity;
+    let ask = at_agent::pick::choose_process(
+        &*provider,
+        &identity.name,
+        report.findings.engine.label,
+        &hints,
+    );
+    match tokio::time::timeout(PICK_TIMEOUT, ask).await {
+        Err(_) => none("The AI didn't answer in time, so choose the game yourself."),
+        Ok(Err(e)) => none(&format!("The AI couldn't be asked: {}", e.message)),
+        Ok(Ok(None)) => {
+            none("The AI couldn't tell which one is the game either, so choose it yourself.")
+        }
+        Ok(Ok(Some(pid))) => Ok(AiPick {
+            pid: Some(pid),
+            note: String::new(),
+        }),
+    }
+}
+
 // ---------- the trainer builder ----------
 
 /// The attached game, for the AI's tools.

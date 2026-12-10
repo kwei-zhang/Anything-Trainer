@@ -77,6 +77,8 @@ pub fn run() {
             get_app_info,
             analyze_game_folder,
             trainer::list_game_processes,
+            trainer::find_game_process,
+            ai::ai_pick_process,
             trainer::attach_to_process,
             trainer::detach_session,
             trainer::session_state,
