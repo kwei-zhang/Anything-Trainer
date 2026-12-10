@@ -1,6 +1,6 @@
 # Anything-Trainer: project plan
 
-Status: Phases 0 to 3 are built: scaffold, guard and detection, memory engine and runtime, and the AI agent with the scan route. Since then the trainer attaches to the game by itself, and the AI gets engine-specific search notes (see "Built after Phase 3"). The next phase, a hands-free hunt and FLiNG-style trainer, is proposed under "Next phase" and not started. Phases 4 to 6 are not implemented yet.
+Status: Phases 0 to 5 are built: scaffold, guard and detection, memory engine and runtime, the AI agent with the scan route, the Unity route (Mono and IL2CPP) and the Unreal route (UE4 and UE5). Phases 4 and 5 together are Mode 1 (see [Two modes](#two-modes)). Both are tested against simulated engines only and still need a try on Windows with real Unity and Unreal games. Phase 6 (Mode 2: script and dynamic engines) and Phase 7 (hardening) are not built yet.
 
 ## Goal
 
@@ -26,10 +26,10 @@ Several open-source projects already connect an LLM to Cheat Engine (cheatengine
 | Steam store `appdetails` API | Game categories: Single-player, Online PvP, MMO, co-op | PvP guard, cached |
 | AreWeAntiCheatYet dataset | Which games ship which anti-cheat | PvP guard, bundled snapshot |
 | PCGamingWiki API | Second source for multiplayer and anti-cheat data | PvP guard fallback (not used yet) |
-| Cpp2IL / Il2CppDumper, ILSpy, dnlib (.NET) | Recover class, field and method names from Unity games | Phase 4, via a small bundled helper program |
-| Dumper-7, UE4SS | Reference for reading Unreal Engine's built-in reflection data | Phase 5 |
-| Frida | Alternative hooking backend | Evaluate in Phase 4 |
-| Ghidra headless + pyghidra-mcp | Deep static analysis of custom-engine games | Optional, Phase 6 |
+| Cpp2IL / Il2CppDumper, ILSpy, dnlib (.NET) | Recover class, field and method names from Unity games | Not needed: Phase 4 asks the game's own Mono or IL2CPP runtime instead |
+| Dumper-7, UE4SS | Reference for reading Unreal Engine's built-in reflection data | Phase 5 (reference only) |
+| Frida | Alternative hooking backend | Not needed so far |
+| Ghidra headless + pyghidra-mcp | Deep static analysis of custom-engine games | Optional, Phase 7 |
 | Cheat Engine | Reference behaviour and `.CT` table import/export | Not bundled |
 
 Licenses of anything bundled must be checked before it ships.
@@ -111,23 +111,52 @@ The deny list always wins over other evidence.
 
 **Never built:** anti-cheat bypass or hiding, kernel drivers, network packet tampering, aimbot / ESP / wallhack-style features, edits to paid or server-stored currencies.
 
+## Two modes
+
+Games fall into two groups by how much the engine tells us about the game's data.
+
+- **Mode 1: engines that name their data (Unity, Unreal).** The engine keeps the names of the game's classes and fields in memory, so the AI finds values by name (`Player.gold`, `HeroCharacter.Health`), reads them through the engine's own data, and saves cheats that find them by name again after restarts and updates. The scan route covers what names can't, such as stopping damage with a code patch. Built in Phases 4 and 5.
+- **Mode 2: script and dynamic engines (Godot, GameMaker, RPG Maker, Ren'Py, .NET/XNA and other interpreted or JIT-compiled games).** Values live in the script runtime's own objects, often move around in memory, and the code that writes them is the interpreter's, shared by the whole game, so code patches can't be made or saved. Two approaches instead, planned for Phase 6:
+  - **CE-style value changes:** scan, write and freeze values during a session, as Cheat Engine does, with the engine notes saying which types to scan (64-bit numbers in Godot, doubles in GameMaker). Values are found again each session rather than saved as code patches.
+  - **Save-file editing:** find the game's save files and change the values there (gold, items, stats) while the game isn't running or before a load. Each engine has a known save format (RPG Maker MV/MZ `.rpgsave`, RPG Maker XP/VX `.rvdata2`, Godot resources and JSON, GameMaker `.ini` and JSON), and the app keeps a backup of every file it changes.
+
+Until Phase 6, Mode 2 games get the scan route and the engine notes, which already tell the AI not to patch interpreter code.
+
 ## How a trainer gets generated
 
 1. The player picks the game folder. The guard gives its verdict and the engine is fingerprinted (Unity Mono, Unity IL2CPP, Unreal, Godot, GameMaker, RPG Maker, Ren'Py, or custom native).
 2. The AI proposes a cheat list suited to the game.
 3. Each cheat is resolved by one of two routes:
-   - **Symbol route** (Unity, Unreal): these engines keep class and field names in the game files. The AI searches them (for example `PlayerStats.health`), reads the relevant code, and picks a field to write or a function to patch. Mostly automatic.
+   - **Symbol route** (Mode 1: Unity, Unreal): these engines keep class and field names in memory. The AI searches them (for example `PlayerStats.health`), follows a path of fields to the value, and holds it, or patches the method that changes it. Mostly automatic.
    - **Scan route** (any game): a guided hunt. The AI asks the player to change a value in game ("spend some gold, then press Continue"), narrows the candidates, finds the instruction that writes the value, and turns it into a byte-pattern patch that survives restarts.
 4. Each cheat is applied, read back, and confirmed by the player in game before it is saved.
 5. The trainer panel shows toggles, sliders and hotkeys. Every change is journaled and reverted on exit.
 
-**AI tools:** `game_info`, `scan_start` / `scan_next` / `scan_results`, `read_memory`, `write_value`, `find_writers`, `disassemble`, `make_signature`, `aob_scan`, `patch_code` / `revert_patch`, `ask_user`, `save_cheat` (built in Phase 3). The symbol route adds `list_game_files`, `symbols_search` and `decompile_method` in Phases 4 and 5. Changes go through the patch journal and are undone on detach, and the first change per session needs the player's confirmation.
+**AI tools:** `game_info`, `scan_start` / `scan_next` / `scan_results`, `read_memory`, `write_value`, `find_writers`, `disassemble`, `make_signature`, `aob_scan`, `patch_code` / `revert_patch`, `ask_user`, `save_cheat` (built in Phase 3). Unity games also get `unity_search`, `unity_class`, `unity_objects`, `unity_field`, `unity_method`, `patch_method`, `save_unity_field` and `save_unity_method` (Phase 4). Unreal games get `ue_search`, `ue_class`, `ue_objects`, `ue_field` and `save_ue_field` (Phase 5). Changes go through the patch journal and are undone on detach, and the first change per session needs the player's confirmation.
 
 **Phase 3 as built:**
 - `find_writers` attaches the Windows debugger for the length of one watch, sets a hardware write breakpoint (DR0 to DR3) on every thread, and decodes the instruction before each hit with `iced-x86`. 64-bit games only for now.
 - `make_signature` grows a pattern one instruction at a time until it matches once in its module, with relative addresses and absolute pointers wildcarded.
 - Saved trainers are JSON files in the app's data folder, one per game, with `aob_patch` cheats only. A cheat is checked against the game's current bytes before it is saved and every time it is loaded.
 - Settings offers each provider's models in a dropdown with "Other model id…" for anything else, saves the key to Windows Credential Manager, and runs the tool-call self-test before a model is used. Model tags from the agent test set and a second, cheaper model for light tasks are not built yet.
+
+**Phase 4 as built (Unity route):**
+- **Calling the runtime.** Both Unity backends export a C API: `mono_*` from `mono-2.0-bdwgc.dll` (or `mono.dll`), `il2cpp_*` from `GameAssembly.dll`. The trainer reads the export table from the game's memory, writes a small x64 routine and a list of calls into the game, and runs it on a thread it starts there (`CreateRemoteThread`). The routine attaches the thread to the runtime, makes the calls in order and detaches (`at_core::unity::batch`). Thousands of calls go in one thread, so reading a game's scripts takes a few seconds. No DLL is injected and nothing stays behind; this needs the extra `PROCESS_CREATE_THREAD` access right on attach.
+- **What it reads** (`at_core::unity`): assemblies, classes (nested ones as `Outer+Inner`), fields with type, offset and static flag, and methods with parameter count and return type. Offsets come from the runtime, so they are right for every game version. Only the game's own assemblies are indexed, not .NET or Unity's.
+- **Finding values.** A field path starts at a static field (`GameManager.Instance → player → gold`) or at the only live object of a class. Static data comes from `mono_vtable_get_static_field_data` or `il2cpp_class_get_static_field_data`; where IL2CPP doesn't export the latter, the path starts from the object the static field holds now. Objects are found by scanning writable memory for the class pointer (IL2CPP) or vtable (Mono); destroyed Unity objects (`m_CachedPtr` = 0) are left out. Struct fields are followed inline.
+- **Finding code.** A method's compiled code is `methodPointer` (IL2CPP) or `mono_compile_method` (Mono, which compiles it if needed).
+- **Saved cheats.** Two new profile types: `unity_field` holds a value at a field path (the address is followed again on every write, and writes stop if the object's class pointer changes), and `unity_method` replaces a method's start with `ret`, `return int` or `return float`. Both find their field or method by name each time the trainer loads, so Mono games, whose code is JIT-compiled outside any module, can now have saved cheats too.
+- The AI's system prompt for Unity games starts with the Unity route and falls back to the scan route.
+- 64-bit games only. Tested with a simulated runtime that answers the same calls for both backends; not yet tried with a real Unity game.
+
+**Phase 5 as built (Unreal route):**
+- **Reading, not calling.** Unreal keeps its reflection data (names, objects, classes and their properties) in plain memory, so the trainer only reads it (`at_core::unreal`). Nothing runs in the game and no extra access right is needed.
+- **Finding the globals.** The name table (GNames), object array (GUObjectArray) and world pointer (GWorld) are found by their shape in the game executable's data, not by byte signatures: the name table is the one whose first entries are `None` and `ByteProperty`, the object array the one whose first objects know their own index, and GWorld the variable holding the live `World` object. Both name tables are read: FNamePool (UE 4.23 and later) and TNameEntryArray (earlier), as are chunked and flat object arrays.
+- **Working out the layout.** Where a class keeps its parent and properties, and where a property keeps its name, offset, size and type, differ between engine versions and builds. The trainer works them out from objects every game has: `Class` (whose parent is `Struct`), and CoreUObject's `Vector` (properties `X`, `Y`, `Z` at offsets 0, 4, 8, or 0, 8, 16 in UE5) and `Transform` (whose `Translation` is a `Vector`). Properties as FFields (UE 4.25 and later) and as UObjects (earlier) both work. The layout is worked out once per session and reused.
+- **What it reads:** every class and struct with its package (`/Script/MyGame`, `/Game/Blueprints/BP_Hero`), parent and properties: numbers, whole-byte and bitfield bools, enums, strings, object pointers, inline structs and arrays. Searches cover the game's own C++ modules, blueprints and content plugins; the engine's classes are included on request. Blueprint struct members are shown without their `_N_GUID` suffix.
+- **Finding values.** A path starts at the current world (`World.OwningGameInstance.LocalPlayers[0].PlayerController.Pawn.Health`) or at the only live object of a class (class defaults, templates and destroyed objects are left out; subclasses count). Object pointers are followed, structs are stepped into, and `[i]` picks an item from an array. Each object on the way is checked to still be of the class it had when the path was found, so the trainer stops writing when, say, the player is in a vehicle instead of the character.
+- **Saved cheats.** `unreal_field` holds a value at such a path and finds it again by name each time the trainer loads. Stopping actions (damage, spending) uses the scan route's code patches: the AI reads the address with `ue_field` and takes it to `find_writers`.
+- 64-bit games only. Tested with simulated UE 4.22, 4.27 and 5.3 games; not yet tried with a real Unreal game.
 
 **Built after Phase 3:**
 - The Games page shows the verdict, its reasons and the game's facts, but no longer lists the guard's raw evidence. The guard still gathers and uses it.
@@ -144,21 +173,20 @@ The deny list always wins over other evidence.
 
   A general section covers values that don't match the screen: other types, values stored times 10, 100 or 1000, rounded floats, bars, encrypted values, and writers shared by the player and enemies.
 
-**Trainer profile:** a JSON file with the game identity (name, Steam app id, exe hash, engine) and a list of cheats. Each cheat has one declarative implementation type: `aob_patch`, `code_hook`, `pointer_path`, `unity_field` or `ue_property`. Profiles contain no free-form scripts, which keeps them auditable and keeps the guard in control.
+**Trainer profile:** a JSON file with the game identity (name, Steam app id, exe hash, engine) and a list of cheats. Each cheat has one declarative implementation type: `aob_patch`, `unity_field`, `unity_method` and `unreal_field` are built; `code_hook` and `pointer_path` are planned. Profiles contain no free-form scripts, which keeps them auditable and keeps the guard in control.
 
 ## Repo layout
 
 ```
 Cargo.toml                 Rust workspace
 crates/at-core/            guard, game identification, engine detection, profile schema,
-                           scan algorithms, signature builder (platform-neutral)
+                           scan algorithms, signature builder, Unity runtime calls,
+                           Unreal reflection reading (platform-neutral)
 crates/at-mem/             Windows process backend, patch journal, runtime, hotkeys, watchdog
-crates/at-engines/         unity_mono, unity_il2cpp, unreal adapters
 crates/at-agent/           provider trait and adapters (anthropic, openai, gemini,
                            openai_compat), tool registry, agent loop, transcripts
 apps/desktop/              Tauri app: src-tauri/ (commands) and src/ (React UI)
 tools/dummy-game/          small test game with health, gold, ammo and pointer chains
-tools/unity-helper/        .NET helper for Unity metadata (Phase 4)
 data/                      anti-cheat signatures and dataset, deny list, online-library markers
 .github/workflows/ci.yml   Windows build, tests, installer artifact
 ```
@@ -173,30 +201,19 @@ Each phase ends in something that runs on a Windows PC.
 | 1. Guard and detection | Pick a folder, see the game identified, the verdict with its reasons, and the engine |
 | 2. Memory engine and runtime | Guard-gated attach, value scan and next-scan, read / write / freeze, pattern scan, patches with rollback, hotkeys, a manual scan panel and trainer panel |
 | 3. AI agent, scan route | Provider adapters (Anthropic and OpenAI-compatible first, then OpenAI and Gemini), provider settings, agent loop with tools, guided-hunt UI, find-what-writes debugger, saved profiles. First AI-built trainer. |
-| 4. Unity route | Mono first, then IL2CPP, using symbol names |
-| 5. Unreal route | Reflection-based property access |
-| 6. Hardening and reach | Auto-repair after game updates, 32-bit code patches, script-engine games, `.CT` import/export, in-game overlay, code signing |
+| 4. Unity route (Mode 1) | Mono and IL2CPP: find fields and methods by name through the game's runtime; saved field and method cheats (built) |
+| 5. Unreal route (Mode 1) | UE4 and UE5: find properties by name in the game's reflection data; saved property cheats (built) |
+| 6. Script and dynamic engines (Mode 2) | Godot, GameMaker, RPG Maker, Ren'Py, .NET/XNA: CE-style value changes each session, and save-file editing with backups |
+| 7. Hardening and reach | Auto-repair after game updates, 32-bit code patches, `.CT` import/export, in-game overlay, code signing |
 
 Work starts with Phases 0 to 2, with a stop at the end of each phase to try the build on Windows.
 
-### Next phase (proposed, not started)
+### Ideas for later
 
-Goal: the player types one sentence ("infinite money") and the AI builds the cheat without asking them to spend gold or take damage. The result is a trainer in the style of FLiNG's: options on hotkeys rather than a cheat table.
-
-FLiNG builds each trainer by hand, with Cheat Engine-style hunting. What ships is a set of code hooks found by byte signature, a list of options on Num / Ctrl+Num / Alt+Num hotkeys, and automatic attach to the game. The option kinds are toggles, multipliers, "Edit" values and one-shot actions. This app has the automatic attach; the rest is this phase.
-
-Proposed pieces:
-1. **Seeing the game.** A tool that captures the game window, so a vision-capable model can read values from the HUD itself. Messages gain image parts in every provider adapter. Providers without vision fall back to asking the player.
-2. **Narrowing without the player.** A probe tool that writes a test value to a group of candidate addresses, captures the screen, and restores the originals. The AI halves the candidates until the HUD shows the test value. Scans for unchanged values over time prune the rest.
-3. **Finding code without the player.** A "find what accesses" variant of `find_writers`, using read/write breakpoints. HUD code reads the value every frame, so no action in game is needed.
-4. **Capture hooks.** A new `capture_hook` cheat type: a code cave stores the address the hooked instruction uses. The trainer then holds that value ("Infinite Gold") or sets it once ("Edit Gold"). It survives restarts like `aob_patch`. A first version of the cave builder was written and tested, then set aside until this phase is agreed.
-5. **FLiNG-style trainer page.** One sentence box and the saved options with hotkeys, Num1 onward by default. The scanner, cheat table and patch editor move to a collapsed Advanced section. Multipliers ("Damage ×2") come after capture hooks.
-6. **Engine symbol routes** (today's Phases 4 and 5) remove scanning altogether: IL2CPP metadata gives method addresses and field offsets with nothing injected, Mono needs calls into the Mono runtime, and Unreal uses reflection. These are also the only way to save cheats for the engines whose code lives outside any module (see the engine notes above).
-
-Open decisions before starting:
-- Which comes first: screen reading and probing (pieces 1 to 4, any engine), or the engine symbol routes (piece 6).
-- Whether screenshots of the game may be sent to the AI provider, and whether test writes need the per-session permission prompt.
-- Which engines matter most for the first test games.
+Proposed after Phase 3 and kept for after Mode 1. (Reading values from screenshots of the game and probing candidates by test writes were dropped.)
+- **Find what accesses:** a variant of `find_writers` with read/write breakpoints. HUD code reads a value every frame, so no action in game is needed.
+- **Capture hooks:** a `capture_hook` cheat type: a code cave stores the address the hooked instruction uses, so the trainer can hold that value or set it once, and it survives restarts like `aob_patch`.
+- **FLiNG-style trainer page:** one sentence box and the saved options on Num1 onward, with the scanner, cheat table and patch editor in a collapsed Advanced section. Multipliers ("Damage ×2") come after capture hooks.
 
 ## Verification
 
@@ -208,12 +225,16 @@ Open decisions before starting:
   - Phase 1: point it at a PvP title (expect Blocked), a single-player title (Allowed) and a mixed title (Offline-only).
   - Phase 2: run a manual scan on a single-player game.
   - Phase 3: let the AI build a trainer for one.
+  - Phase 4: one Unity Mono game and one Unity IL2CPP game: `unity_search` finds the gold or health field, `unity_field` reads the value shown in game, a saved `unity_field` cheat holds it after a scene change and after restarting the game, and a saved `unity_method` cheat (such as skipping TakeDamage) works after a restart.
+  - Phase 5: one UE4 game and one UE5 game: the trainer finds the name table, object array and GWorld (`ue_search` answers within a few seconds), `ue_field` reads a value shown in game through a path from the world, and a saved `unreal_field` cheat holds it after a level load, after respawning and after restarting the game.
 
 ## Limits and risks
 
 - "All kinds of games" arrives in stages. From Phase 3 the scan route covers most unprotected games but needs the player's help in game; fully automatic generation depends on the engine adapters.
 - Games protected by Denuvo or VMProtect may resist code patches; value edits usually still work.
-- Antivirus tools often flag memory editors. Code signing in Phase 6 reduces this.
+- The Unity route depends on the runtime's exported API. IL2CPP builds before Unity 2018.3 lack `il2cpp_image_get_class` and fall back to the scan route; obfuscated games have meaningless names. The Mono JIT may inline small methods into their callers, so patching those has no effect, and IL2CPP may share one compiled body between identical methods, so patching one patches all of them.
+- The Unreal route reads the engine's data directly. Games that encrypt their names or object array (some with custom anti-tamper), heavily modified engines, 32-bit games and Unreal Engine 3 or earlier fall back to the scan route. GWorld is taken to be the first variable in the executable's data that holds the live world. Bools that share a byte with other flags can't be held. Blueprint and C++ functions aren't patched by name; actions are stopped through the scan route's code patches. Reading every object takes a few seconds in a big game, on every Unreal tool call.
+- Antivirus tools often flag memory editors. Code signing in Phase 7 reduces this.
 - Providers' safety systems may decline some reverse-engineering steps. The app reports this instead of failing silently, and the user can switch model or provider.
 - Agent quality varies widely between models. Small local models will often fail the scan route; the app warns about this rather than blocking them.
 - Each provider's API changes over time. Adapters are isolated so one can be fixed without touching the agent loop.

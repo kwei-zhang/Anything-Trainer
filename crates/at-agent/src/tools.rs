@@ -10,11 +10,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod unity;
+mod unreal;
+
 use at_core::code::{self, MAX_SIGNATURE};
 use at_core::memory::{MemorySource, Module, describe_address};
 use at_core::pattern::{self, Pattern, Scope};
-use at_core::profile::{Cheat, Implementation, Profile, ProfileStore};
+use at_core::profile::{Cheat, Engines, Implementation, Profile, ProfileStore};
 use at_core::scanner::{Condition, Scan, ScanOptions};
+use at_core::unity::Index;
+use at_core::unity::batch::Executor;
+use at_core::unreal::Layout;
 use at_core::value::{ValueType, format_address, format_hex_bytes, parse_address, parse_hex_bytes};
 use at_mem::Writer;
 use serde::Serialize;
@@ -58,6 +64,10 @@ pub trait GameAccess: Send + Sync + 'static {
         duration: Duration,
         cancel: &AtomicBool,
     ) -> Result<Vec<Writer>, String>;
+    /// Calls into the game, for the Unity tools. None where that isn't possible.
+    fn executor(&self) -> Option<&dyn Executor> {
+        None
+    }
 }
 
 /// Something the agent needs from the player.
@@ -133,6 +143,12 @@ pub struct Tools {
     patches: Mutex<HashMap<u32, TestPatch>>,
     consent: AtomicBool,
     emit: Emitter,
+    /// The Unity game's classes, read once per session.
+    unity_index: Arc<Mutex<Option<Arc<Index>>>>,
+    /// Where the Unreal game keeps things, worked out once per session.
+    unreal_layout: Arc<Mutex<Option<Layout>>>,
+    /// The Unreal game's classes, without and with the engine's.
+    unreal_index: Arc<Mutex<HashMap<bool, Arc<Index>>>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -229,6 +245,18 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| format!("The task stopped unexpectedly: {e}"))?
+}
+
+/// The tools offered for a game; Unity and Unreal games get their
+/// engine's tools too.
+pub fn specs_for(game: &GameInfo) -> Vec<ToolSpec> {
+    let mut out = specs();
+    if game.engine.starts_with("Unity") {
+        out.extend(unity::specs());
+    } else if game.engine.starts_with("Unreal") {
+        out.extend(unreal::specs());
+    }
+    out
 }
 
 pub fn specs() -> Vec<ToolSpec> {
@@ -373,6 +401,9 @@ impl Tools {
             patches: Mutex::new(HashMap::new()),
             consent: AtomicBool::new(false),
             emit,
+            unity_index: Arc::new(Mutex::new(None)),
+            unreal_layout: Arc::new(Mutex::new(None)),
+            unreal_index: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -421,7 +452,9 @@ impl Tools {
             "revert_patch" => format!("Undoing patch {}", s("patch_id")),
             "ask_user" => "Waiting for you".into(),
             "save_cheat" => format!("Saving “{}”", s("name")),
-            other => format!("Running {other}"),
+            other => unity::describe(other, input)
+                .or_else(|| unreal::describe(other, input))
+                .unwrap_or_else(|| format!("Running {other}")),
         }
     }
 
@@ -447,7 +480,13 @@ impl Tools {
             "revert_patch" => self.revert_patch(input),
             "ask_user" => self.ask_user(input).await,
             "save_cheat" => self.save_cheat(input).await,
-            other => Err(format!("There is no tool called {other}.")),
+            other => match self.unity_tool(other, input).await {
+                Some(r) => r,
+                None => match self.unreal_tool(other, input).await {
+                    Some(r) => r,
+                    None => Err(format!("There is no tool called {other}.")),
+                },
+            },
         };
         result.unwrap_or_else(Outcome::err)
     }
@@ -965,8 +1004,15 @@ impl Tools {
             },
         };
         cheat.validate()?;
-        cheat.resolve(game.memory(), &modules)?;
+        cheat.resolve(game.memory(), &modules, &Engines::default())?;
+        self.confirm_and_save(cheat).await
+    }
 
+    /// Ask the player to confirm a tested cheat, then add it to the
+    /// trainer and save it.
+    async fn confirm_and_save(&self, cheat: Cheat) -> Res<Outcome> {
+        let name = cheat.name.clone();
+        let description = cheat.description.clone();
         match self
             .user
             .ask(Ask::SaveCheat {

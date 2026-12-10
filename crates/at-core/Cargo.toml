@@ -10,7 +10,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "intel", "instr_info"] }
+iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "intel", "instr_info", "encoder", "block_encoder", "code_asm"] }
 memchr = "2.8.4"
 pelite = "0.10.0"
 rayon = "1.12.0"

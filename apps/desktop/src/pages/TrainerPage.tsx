@@ -598,13 +598,15 @@ function EntryRow({ entry: e, edit }: { entry: EntryView; edit: (f: () => Promis
           onKeyDown={(ev) => ev.key === "Enter" && (ev.target as HTMLInputElement).blur()}
         />
         <div className="row-detail mono">
-          {e.location} · {isValue ? `${typeLabel}${e.active ? " · frozen" : ""}` : `patch ${e.bytes}`}
+          {e.location} ·{" "}
+          {isValue ? `${typeLabel}${e.held ? ` · holds ${e.held}` : ""}${e.active ? " · frozen" : ""}` : `patch ${e.bytes}`}
         </div>
       </div>
       {isValue ? (
         <input
           className="field value-input mono"
           aria-label={`Value of ${e.label}`}
+          disabled={!e.address.startsWith("0x")}
           value={draft ?? e.current ?? "??"}
           onFocus={() => setDraft(e.current ?? "")}
           onChange={(ev) => setDraft(ev.target.value)}

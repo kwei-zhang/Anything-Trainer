@@ -17,14 +17,16 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     Process32FirstW, Process32NextW, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Memory::{
-    MEM_COMMIT, MEM_IMAGE, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ,
-    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS,
-    PAGE_PROTECTION_FLAGS, PAGE_READWRITE, PAGE_WRITECOPY, VirtualProtectEx, VirtualQueryEx,
+    MEM_COMMIT, MEM_IMAGE, MEM_PRIVATE, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION,
+    PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD,
+    PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READWRITE, PAGE_WRITECOPY, VirtualAllocEx,
+    VirtualFreeEx, VirtualProtectEx, VirtualQueryEx,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
-    QueryFullProcessImageNameW, WaitForSingleObject,
+    CreateRemoteThread, OpenProcess, PROCESS_CREATE_THREAD, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE, QueryFullProcessImageNameW,
+    WaitForSingleObject,
 };
 use windows::core::PWSTR;
 
@@ -143,7 +145,8 @@ impl WinProcess {
             | PROCESS_VM_WRITE
             | PROCESS_VM_OPERATION
             | PROCESS_QUERY_INFORMATION
-            | PROCESS_SYNCHRONIZE;
+            | PROCESS_SYNCHRONIZE
+            | PROCESS_CREATE_THREAD;
         // SAFETY: opening a handle; ownership passes to `Handle`.
         let handle = unsafe { OpenProcess(access, false, pid) }.map_err(|e| {
             format!("Windows refused access to {name} ({e}). If the game runs as administrator, run Anything Trainer as administrator too.")
@@ -316,6 +319,73 @@ impl Target for WinProcess {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Vec<(u64, u32)>, String> {
         crate::debug::watch_writes(self.pid, addr, size, duration, cancel)
+    }
+
+    fn alloc(&self, size: usize, executable: bool) -> Result<u64, String> {
+        let protect = if executable {
+            PAGE_EXECUTE_READWRITE
+        } else {
+            PAGE_READWRITE
+        };
+        // SAFETY: reserves fresh pages in the target; nothing of ours is touched.
+        let p = unsafe {
+            VirtualAllocEx(
+                self.handle.0,
+                None,
+                size.max(1),
+                MEM_COMMIT | MEM_RESERVE,
+                protect,
+            )
+        };
+        if p.is_null() {
+            return Err(format!(
+                "Windows wouldn't reserve memory in the game: {}",
+                windows::core::Error::from_thread()
+            ));
+        }
+        Ok(p as u64)
+    }
+
+    fn free(&self, addr: u64) {
+        // SAFETY: releases pages this session reserved with `alloc`.
+        unsafe {
+            let _ = VirtualFreeEx(self.handle.0, addr as *mut c_void, 0, MEM_RELEASE);
+        }
+    }
+
+    fn run_thread(
+        &self,
+        start: u64,
+        param: u64,
+        timeout: std::time::Duration,
+    ) -> Result<(), String> {
+        type Start = unsafe extern "system" fn(*mut c_void) -> u32;
+        // SAFETY: `start` is code this session wrote into the game; the
+        // function pointer is only ever called in the game's process.
+        let thread = unsafe {
+            let start: Start = std::mem::transmute::<usize, Start>(start as usize);
+            CreateRemoteThread(
+                self.handle.0,
+                None,
+                0,
+                Some(start),
+                Some(param as *const c_void),
+                0,
+                None,
+            )
+        }
+        .map_err(|e| format!("Windows wouldn't start a thread in the game: {e}"))?;
+        let thread = Handle(thread);
+        let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: waiting on our own thread handle.
+        if unsafe { WaitForSingleObject(thread.0, ms) } == WAIT_TIMEOUT {
+            return Err(format!(
+                "{} ({} seconds). The game may be paused or loading; try again.",
+                at_core::unity::batch::TIMED_OUT,
+                timeout.as_secs()
+            ));
+        }
+        Ok(())
     }
 
     fn is_alive(&self) -> bool {

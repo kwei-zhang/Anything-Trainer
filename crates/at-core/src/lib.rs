@@ -10,6 +10,7 @@
 pub mod code;
 pub mod data;
 pub mod engine;
+pub mod exports;
 pub mod guard;
 pub mod identify;
 pub mod memory;
@@ -21,6 +22,9 @@ pub mod profile;
 pub mod scan;
 pub mod scanner;
 pub mod steam;
+pub mod symbols;
+pub mod unity;
+pub mod unreal;
 pub mod value;
 
 use std::path::{Path, PathBuf};

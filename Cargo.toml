@@ -3,7 +3,6 @@ resolver = "3"
 members = [
     "crates/at-core",
     "crates/at-mem",
-    "crates/at-engines",
     "crates/at-agent",
     "apps/desktop/src-tauri",
     "tools/dummy-game",

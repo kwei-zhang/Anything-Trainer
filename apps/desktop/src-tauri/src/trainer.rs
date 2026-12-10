@@ -9,9 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use at_core::identify::GameIdentity;
-use at_core::memory::{MemorySource, Module, describe_address};
+use at_core::memory::{Locator, MemorySource, Module, describe_address};
 use at_core::pattern::{self, Pattern, Scope};
-use at_core::profile::{Profile, ProfileGame};
+use at_core::profile::{
+    Engines, Implementation, Profile, ProfileGame, Resolved, unity_for, unreal_for,
+};
 use at_core::scanner::{Condition, Scan, ScanOptions};
 use at_core::steam::SteamClient;
 use at_core::value::{ValueType, format_address, format_hex_bytes, parse_address, parse_hex_bytes};
@@ -55,6 +57,9 @@ enum Kind {
     Value {
         value_type: ValueType,
         frozen: Option<Vec<u8>>,
+        /// Value a saved cheat holds when switched on; None holds the value
+        /// found at that moment.
+        hold: Option<Vec<u8>>,
     },
     Patch {
         bytes: Vec<u8>,
@@ -67,6 +72,12 @@ struct Entry {
     id: u32,
     label: String,
     address: u64,
+    /// For values found through pointers (Unity fields, Unreal properties):
+    /// followed again on every use, so `address` is only where it was when
+    /// added.
+    target: Option<Locator>,
+    /// Shown instead of the module location, like "Game.Player.gold".
+    note: Option<String>,
     kind: Kind,
     hotkey: Option<Shortcut>,
 }
@@ -95,6 +106,8 @@ pub struct EntryView {
     hotkey: Option<String>,
     /// Current value (value entries) or current bytes (patch entries).
     current: Option<String>,
+    /// The value a saved cheat holds while on.
+    held: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -169,34 +182,60 @@ impl Live {
         self.session.read(addr, &mut buf).ok().map(|_| buf)
     }
 
+    /// Where the entry's value is now, if it can be found.
+    fn address_of(&self, e: &Entry) -> Option<u64> {
+        match &e.target {
+            Some(t) => t.resolve(&self.session).ok(),
+            None => Some(e.address),
+        }
+    }
+
     fn view(&self, e: &Entry) -> EntryView {
-        let (kind, value_type, bytes, current) = match &e.kind {
-            Kind::Value { value_type, .. } => (
+        let at = self.address_of(e);
+        let (kind, value_type, bytes, current, held) = match &e.kind {
+            Kind::Value {
+                value_type, hold, ..
+            } => (
                 "value",
                 Some(*value_type),
                 None,
-                self.read(e.address, value_type.size())
+                at.and_then(|a| self.read(a, value_type.size()))
                     .map(|b| value_type.format(&b)),
+                hold.as_ref().map(|h| value_type.format(h)),
             ),
             Kind::Patch { bytes, .. } => (
                 "patch",
                 None,
                 Some(format_hex_bytes(bytes)),
-                self.read(e.address, bytes.len())
+                at.and_then(|a| self.read(a, bytes.len()))
                     .map(|b| format_hex_bytes(&b)),
+                None,
             ),
         };
         EntryView {
             id: e.id,
             label: e.label.clone(),
-            address: format_address(e.address),
-            location: self.location(e.address),
+            address: at.map_or_else(|| "not found now".into(), format_address),
+            location: e
+                .note
+                .clone()
+                .unwrap_or_else(|| self.location(at.unwrap_or(e.address))),
             kind,
             value_type,
             bytes,
             active: e.active(),
             hotkey: e.hotkey.map(|h| h.into_string()),
             current,
+            held,
+        }
+    }
+
+    /// Keep writing `bytes` to the entry's value.
+    fn freeze(&self, e: &Entry, bytes: Vec<u8>) -> Res<()> {
+        let key = u64::from(e.id);
+        match &e.target {
+            Some(t) => self.session.set_freeze_at(key, t.clone(), bytes),
+            None => self.session.set_freeze(key, e.address, bytes),
         }
     }
 
@@ -214,13 +253,22 @@ impl Live {
             .find(|e| e.id == id)
             .ok_or("That entry no longer exists.")?;
         let key = u64::from(e.id);
+        let at = self.address_of(e);
+        let snapshot = e.clone();
         match &mut e.kind {
-            Kind::Value { value_type, frozen } => {
+            Kind::Value {
+                value_type,
+                frozen,
+                hold,
+            } => {
                 if on && frozen.is_none() {
-                    let bytes = self
-                        .read(e.address, value_type.size())
-                        .ok_or("Couldn't read the value to freeze.")?;
-                    self.session.set_freeze(key, e.address, bytes.clone())?;
+                    let bytes = match hold {
+                        Some(h) => h.clone(),
+                        None => at
+                            .and_then(|a| self.read(a, value_type.size()))
+                            .ok_or("Couldn't read the value to freeze. If it belongs to an object, the game may not have created it yet.")?,
+                    };
+                    self.freeze(&snapshot, bytes.clone())?;
                     *frozen = Some(bytes);
                 } else if !on && frozen.is_some() {
                     self.session.clear_freeze(key);
@@ -546,15 +594,19 @@ pub fn write_value(
     live.session.write(addr, &bytes)?;
     // A frozen entry at this address keeps the new value.
     let mut table = live.table.lock().unwrap();
-    for e in table.entries.iter_mut().filter(|e| e.address == addr) {
+    for i in 0..table.entries.len() {
+        if live.address_of(&table.entries[i]) != Some(addr) {
+            continue;
+        }
+        let snapshot = table.entries[i].clone();
         if let Kind::Value {
             value_type: t,
             frozen: Some(f),
-        } = &mut e.kind
+            ..
+        } = &mut table.entries[i].kind
             && *t == value_type
         {
-            live.session
-                .set_freeze(u64::from(e.id), addr, bytes.clone())?;
+            live.freeze(&snapshot, bytes.clone())?;
             *f = bytes.clone();
         }
     }
@@ -578,6 +630,17 @@ pub fn table_list(state: State<'_, TrainerState>) -> Res<Vec<EntryView>> {
 }
 
 fn add_entry(live: &Live, label: String, address: u64, kind: Kind) -> u32 {
+    add_entry_at(live, label, address, None, None, kind)
+}
+
+fn add_entry_at(
+    live: &Live,
+    label: String,
+    address: u64,
+    target: Option<Locator>,
+    note: Option<String>,
+    kind: Kind,
+) -> u32 {
     let mut table = live.table.lock().unwrap();
     {
         let id = table.next_id.max(1);
@@ -591,6 +654,8 @@ fn add_entry(live: &Live, label: String, address: u64, kind: Kind) -> u32 {
             id,
             label,
             address,
+            target,
+            note,
             kind,
             hotkey: None,
         });
@@ -616,6 +681,7 @@ pub fn table_add_value(
         Kind::Value {
             value_type,
             frozen: None,
+            hold: None,
         },
     );
     Ok(live.table_view())
@@ -769,31 +835,112 @@ pub(crate) fn apply_profile(app: &AppHandle, live: &Live, profile: &Profile) -> 
         Err(e) => return vec![e],
     };
     *live.modules.lock().unwrap() = modules.clone();
+    // Unity cheats are found through the game's scripting runtime.
+    let unity = unity_for(profile, &live.session, &modules);
+    let unity_error = match &unity {
+        Some(Err(e)) => Some(e.clone()),
+        _ => None,
+    };
+    // Unreal cheats through the game's reflection data.
+    let unreal = unreal_for(profile, &live.session, &modules);
+    let unreal_error = match &unreal {
+        Some(Err(e)) => Some(e.clone()),
+        _ => None,
+    };
+    let engines = Engines {
+        unity: unity.as_ref().and_then(|r| r.as_ref().ok()),
+        unreal: unreal.as_ref().and_then(|r| r.as_ref().ok()),
+    };
     let mut problems = Vec::new();
     for cheat in &profile.cheats {
-        let found = match cheat.resolve(&live.session, &modules) {
+        let engine_error = if cheat.needs_unity() {
+            &unity_error
+        } else if cheat.needs_unreal() {
+            &unreal_error
+        } else {
+            &None
+        };
+        if let Some(e) = engine_error {
+            problems.push(format!("{}: {e}", cheat.name));
+            continue;
+        }
+        let found = match cheat.resolve(&live.session, &modules, &engines) {
             Ok(r) => r,
             Err(e) => {
                 problems.push(format!("{}: {e}", cheat.name));
                 continue;
             }
         };
-        let present = live.table.lock().unwrap().entries.iter().any(|e| {
-            e.address == found.address
-                && matches!(&e.kind, Kind::Patch { bytes, .. } if *bytes == found.patched)
-        });
-        if present {
-            continue;
-        }
-        let id = add_entry(
-            live,
-            cheat.name.clone(),
-            found.address,
-            Kind::Patch {
-                bytes: found.patched,
-                patch_id: None,
-            },
-        );
+        let id = match found {
+            Resolved::Patch {
+                address, patched, ..
+            } => {
+                let present = live.table.lock().unwrap().entries.iter().any(|e| {
+                    e.address == address
+                        && matches!(&e.kind, Kind::Patch { bytes, .. } if *bytes == patched)
+                });
+                if present {
+                    continue;
+                }
+                let note = match &cheat.implementation {
+                    Implementation::UnityMethod { class, method, .. } => {
+                        Some(format!("{class}.{method}"))
+                    }
+                    _ => None,
+                };
+                add_entry_at(
+                    live,
+                    cheat.name.clone(),
+                    address,
+                    None,
+                    note,
+                    Kind::Patch {
+                        bytes: patched,
+                        patch_id: None,
+                    },
+                )
+            }
+            Resolved::Value {
+                locator,
+                address,
+                value_type,
+                hold,
+            } => {
+                let present = live
+                    .table
+                    .lock()
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .any(|e| e.target.as_ref() == Some(&locator) && e.label == cheat.name);
+                if present {
+                    continue;
+                }
+                let note = match &cheat.implementation {
+                    Implementation::UnityField { class, path, .. } => {
+                        Some(format!("{class}.{}", path.join(".")))
+                    }
+                    Implementation::UnrealField { class, path, .. } => Some(format!(
+                        "{}.{}",
+                        class.as_deref().unwrap_or("World"),
+                        path.join(".")
+                    )),
+                    _ => None,
+                };
+                add_entry_at(
+                    live,
+                    cheat.name.clone(),
+                    address,
+                    Some(locator),
+                    note,
+                    Kind::Value {
+                        value_type,
+                        frozen: None,
+                        hold,
+                    },
+                )
+            }
+        };
         if let Some(h) = cheat.hotkey.clone().filter(|h| !h.trim().is_empty())
             && let Err(e) = set_hotkey(app, live, id, Some(h))
         {

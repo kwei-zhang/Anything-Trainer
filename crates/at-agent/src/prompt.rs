@@ -16,10 +16,12 @@ Executable: {exe} ({arch})
 Engine: {engine}
 
 # What you do
-Build the cheats the player asks for and save each working one to the game's trainer with save_cheat. \
-Saved cheats are code patches found by a byte signature, so they keep working after the game restarts.
+Build the cheats the player asks for and save each working one to the game's trainer. \
+Saved cheats keep working after the game restarts: code patches are found again by a byte signature (save_cheat), \
+in Unity games fields and methods are found again by name (save_unity_field, save_unity_method), \
+and in Unreal games properties are (save_ue_field).
 
-# The scan route
+{route}# The scan route
 1. Find the value. Ask the player what it is now (or read it from their request), then scan_start with kind \"exact\" \
 (\"unknown\" for bars without a number). Ask the player to change it in game with ask_user (\"Spend some gold, then press Done\"), \
 then scan_next, until only a few results are left. Pick value types as the engine notes below say.
@@ -59,6 +61,13 @@ if the player asks, say Anything Trainer doesn't do that.
         arch = game.arch,
         engine = game.engine,
         notes = engine_notes(&game.engine),
+        route = if game.engine.starts_with("Unity") {
+            format!("{UNITY_ROUTE}\n\n")
+        } else if game.engine.starts_with("Unreal") {
+            format!("{UNREAL_ROUTE}\n\n")
+        } else {
+            String::new()
+        },
     )
 }
 
@@ -106,25 +115,59 @@ pub fn engine_notes(label: &str) -> &'static str {
     }
 }
 
+const UNITY_ROUTE: &str = "# The Unity route (use it first)
+The game's C# class, field and method names are available through its scripting runtime, so you can usually skip scanning:
+1. unity_search with a few words for the value (\"gold money coins\", \"health hp\", \"ammo bullets\"). Names may be in the game's own terms.
+2. unity_class on the promising class to see its fields, their types and the methods that change them.
+3. Find a path to the value from a static field: a singleton like GameManager.Instance or Player.instance, then fields down to the number \
+(unity_class on each type along the way). Static paths survive scene changes. If there is none, use root \"instance\" when unity_objects shows exactly one object.
+4. unity_field to read the value and get its address; ask the player whether it matches the screen. write_value to that address to test a new value.
+5. Save:
+   - Values to hold (gold, ammo, health): save_unity_field with the value to hold (\"Infinite Gold\": 99999; health: the maximum, read from a max field).
+   - Actions to stop (taking damage, spending, using ammo): patch_method with skip on the method that does it (TakeDamage, SpendGold, UseAmmo), ask the player to check, then save_unity_method. \
+Prefer the player's own class: a method on a shared base class (Character, Unit) also affects enemies.
+Fields named <Name>k__BackingField are C# properties; they are shown as Name and work the same. \
+If the Unity tools fail (unsupported Unity version, obfuscated names like a1b2), use the scan route below.";
+
+const UNREAL_ROUTE: &str = "# The Unreal route (use it first)
+The game's class and property names are readable from its reflection data, so you can usually skip scanning:
+1. ue_search with a few words for the value (\"gold money coins\", \"health hp\", \"ammo bullets\"). It covers the game's own C++ classes \
+and blueprints (BP_..._C); set engine to true to see engine classes too.
+2. ue_class on the promising class or struct to see its properties.
+3. Find a path from the world (root \"world\") to the value. The player's things are usually under \
+OwningGameInstance.LocalPlayers[0].PlayerController, then Pawn (the player's character), PlayerState, or a component or struct on them; \
+game-wide values may be on GameState or OwningGameInstance. ue_field on each object along the way says its real class, \
+whose properties (ue_class) continue the path. Paths from the world survive level changes. If you can't find one, use root \"instance\" \
+when ue_objects shows exactly one object.
+4. ue_field to read the value and get its address; ask the player whether it matches the screen. write_value to that address to test a new value.
+5. Save values to hold (gold, ammo, health) with save_ue_field (\"Infinite Gold\": 99999; health: the maximum, read from a max property).
+To stop an action instead (taking damage, spending), take the address from ue_field to the scan route's step 3: find_writers, patch_code, save_cheat.
+Gameplay Ability System attributes are structs with BaseValue and CurrentValue: hold CurrentValue, and BaseValue too if the value springs back. \
+Blueprint struct members are shown without their _N_GUID suffix and work the same. \
+If the Unreal tools fail (encrypted names or objects, an unsupported version), use the scan route below.";
+
 const UNITY_COMMON_IL2CPP: &str = "Unity (IL2CPP), C# compiled to native code in GameAssembly.dll.
 - Values are C# fields: int (i32) for gold, ammo and counts; float (f32) for health, stamina and timers; sometimes long (i64) or double (f64) for big currencies.
 - Objects don't move while a scene is loaded, but are recreated on scene or level changes, so confirm the address again after loading.
-- Games using Anti-Cheat Toolkit store ObscuredInt/ObscuredFloat values XORed with a key: exact scans find nothing. Use the hidden-values steps above.
-- Writers are in GameAssembly.dll, so code patches can be signed and saved as usual.";
+- Games using Anti-Cheat Toolkit store ObscuredInt/ObscuredFloat values XORed with a key: exact scans find nothing and holding the field fails. Patch the methods that change them instead.
+- Identical small methods may share one compiled body, so a method patch can affect other methods: check the effect carefully.
+- Scan-route writers are in GameAssembly.dll, so code patches can also be signed and saved with save_cheat.";
 
 const UNITY_COMMON_MONO: &str = "Unity (Mono), C# compiled at run time by the Mono JIT.
 - Values are C# fields: int (i32) for gold, ammo and counts; float (f32) for health, stamina and timers; sometimes long (i64) or double (f64).
 - Objects don't move while a scene is loaded, but are recreated on scene or level changes.
-- Games using Anti-Cheat Toolkit store ObscuredInt/ObscuredFloat values XORed with a key: exact scans find nothing. Use the hidden-values steps above.
-- The game's own code is JIT-compiled into memory outside any module, so make_signature can't sign its writers and code patches can't be saved yet. \
-You can still find the value and test a patch this session; tell the player plainly that a saved cheat for this game needs the Unity support that is coming later.";
+- Games using Anti-Cheat Toolkit store ObscuredInt/ObscuredFloat values XORed with a key: exact scans find nothing and holding the field fails. Patch the methods that change them instead.
+- The JIT may copy small methods (getters, one-liners) into their callers, so patching them may have no effect; patch the bigger method that changes the value, or hold the field.
+- The game's code is compiled into memory outside any module, so save_cheat can't save scan-route code patches. \
+Save Unity cheats with save_unity_field and save_unity_method instead: they find the field or method by name every time.";
 
 const UNREAL: &str = "Unreal Engine, native C++ in the game's -Shipping.exe.
 - Health, stamina and damage are usually float (f32); money, ammo and item counts int32 (i32). Unreal 5 positions are double (f64).
 - Games built on the Gameplay Ability System keep each attribute as two floats side by side, BaseValue then CurrentValue; \
 the HUD shows CurrentValue. Both scan the same; the right one is the one whose writer runs when the value changes in play.
 - Objects don't move, but are recreated on level loads and respawns.
-- Writers are in the game executable, so code patches can be signed and saved. One writer often serves every character: check enemies still take damage.";
+- Writers are in the game executable, so code patches can be signed and saved. One writer often serves every character: check enemies still take damage.
+- Values found with the Unreal tools are saved with save_ue_field, which finds them again by name after updates and level loads.";
 
 const GODOT: &str = "Godot, scripts in GDScript run by Godot's interpreter.
 - GDScript numbers are 64-bit: whole numbers are i64 and decimals are f64. Scan i64 and f64 first, not i32/f32. (Games written in C# use i32/f32 instead.)
@@ -177,8 +220,23 @@ mod tests {
     fn notes_follow_the_engine_label() {
         assert!(engine_notes("Godot 4.2").contains("64-bit"));
         assert!(engine_notes("Unity (IL2CPP) 2022.3.21f1").contains("GameAssembly.dll"));
-        assert!(engine_notes("Unity (Mono) 2021.3").contains("Mono JIT"));
+        assert!(engine_notes("Unity (Mono) 2021.3").contains("save_unity_field"));
         assert!(engine_notes("Unity 2019.4").contains("Mono JIT"));
+        let mut unity = GameInfo {
+            name: "Valley".into(),
+            exe: "Valley.exe".into(),
+            arch: "x64".into(),
+            engine: "Unity (IL2CPP) 2022.3".into(),
+            verdict: "Allowed".into(),
+        };
+        assert!(system(&unity).contains("# The Unity route"));
+        unity.engine = "Godot 4.2".into();
+        assert!(!system(&unity).contains("# The Unity route"));
+        unity.engine = "Unreal Engine 5.3".into();
+        let unreal = system(&unity);
+        assert!(unreal.contains("# The Unreal route"));
+        assert!(!unreal.contains("# The Unity route"));
+        assert!(engine_notes("Unreal Engine").contains("save_ue_field"));
         assert!(engine_notes("RPG Maker XP / VX / VX Ace").contains("2n+1"));
         assert!(engine_notes("GameMaker").contains("double (f64)"));
         assert!(engine_notes("Unknown").contains("Custom engine"));

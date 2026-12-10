@@ -2,15 +2,14 @@
 
 A Windows app that uses an AI agent to build trainers (infinite health, money, ammo and so on) for single-player PC games. You point it at a game folder; it refuses games with online PvP and works on mixed games only while they are offline with their anti-cheat not running. You choose the AI provider: Anthropic, OpenAI, Google Gemini, or any OpenAI-compatible endpoint, including local models.
 
-**Status:** Phase 3 of 7 (AI agent, scan route). Choose an AI provider (Anthropic, OpenAI, Google Gemini, DeepSeek, or any OpenAI-compatible endpoint, including a local Ollama or LM Studio server) and attach to a game: the AI builds cheats with you through a guided hunt. It scans for the value while you change it in game, finds the instruction that writes it with a hardware breakpoint, tests a code patch, and saves the cheat to the game's trainer once you confirm it works. Saved trainers find their code again by byte signature after the game restarts. The Trainer page attaches to the game by itself once it's running, and the AI follows search notes for the game's engine. The manual scanner, cheat table and hotkeys from Phase 2 are still there. Every attach re-runs the PvP guard, and the AI only ever sees games the guard allowed. See [docs/PLAN.md](docs/PLAN.md) for the full plan and roadmap.
+**Status:** Phases 4 and 5 (Mode 1: Unity and Unreal) are built; Phase 6 (Mode 2: script and dynamic engines) and Phase 7 (hardening) are next. Choose an AI provider (Anthropic, OpenAI, Google Gemini, DeepSeek, or any OpenAI-compatible endpoint, including a local Ollama or LM Studio server) and attach to a game: the AI builds cheats with you. In any game it can run a guided hunt: it scans for the value while you change it in game, finds the instruction that writes it with a hardware breakpoint, tests a code patch, and saves the cheat once you confirm it works; saved code patches find their code again by byte signature after the game restarts. In Unity games (Mono and IL2CPP, 64-bit) it asks the game's own scripting runtime for its C# classes instead, so it can find `Player.gold` or `TakeDamage` by name, hold the field or make the method return early, and save cheats that find them by name every time. In Unreal games (UE4 and UE5, 64-bit) it reads the engine's reflection data the same way, finds properties like `HeroCharacter.Health` by name, and saves cheats that follow a path from the game world to them, so they survive level loads and restarts. Both routes are tested against simulated engines and still need trying with real games. The Trainer page attaches to the game by itself once it's running. The manual scanner, cheat table and hotkeys are still there. Every attach re-runs the PvP guard, and the AI only ever sees games the guard allowed. See [docs/PLAN.md](docs/PLAN.md) for the full plan and roadmap.
 
 ## Repository layout
 
 | Path | What it is |
 |---|---|
-| `crates/at-core` | Platform-neutral logic: PvP guard, game identification, profiles, scanning |
+| `crates/at-core` | Platform-neutral logic: PvP guard, game identification, profiles, scanning, Unity runtime calls, Unreal reflection reading |
 | `crates/at-mem` | Windows process-memory backend and trainer runtime |
-| `crates/at-engines` | Unity and Unreal adapters |
 | `crates/at-agent` | LLM provider adapters and the agent loop |
 | `apps/desktop` | Tauri 2 desktop app: React UI in `src/`, Rust side in `src-tauri/` |
 | `tools/dummy-game` | Small stand-in game used to test the trainer end to end |
