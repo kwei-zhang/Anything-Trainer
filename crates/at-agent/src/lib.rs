@@ -19,5 +19,5 @@ pub mod prompt;
 pub mod providers;
 pub mod tools;
 
-pub use agent::{Agent, Cancel, Event, FinishReason};
+pub use agent::{Agent, Cancel, Event, FinishReason, Trace, Tracer};
 pub use tools::{Ask, GameAccess, GameInfo, Reply, Tools, UserPort};

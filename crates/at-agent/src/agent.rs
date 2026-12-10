@@ -55,6 +55,26 @@ pub enum Event {
     },
 }
 
+/// Full detail of each tool call, for a debug log. The player doesn't see it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Trace {
+    #[serde(rename_all = "camelCase")]
+    ToolCall {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToolResult {
+        id: String,
+        is_error: bool,
+        content: String,
+    },
+}
+
+pub type Tracer = Arc<dyn Fn(Trace) + Send + Sync>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FinishReason {
@@ -106,6 +126,7 @@ pub struct Agent {
     messages: Vec<Message>,
     usage: Usage,
     emit: Emitter,
+    trace: Option<Tracer>,
 }
 
 impl Agent {
@@ -123,6 +144,19 @@ impl Agent {
             messages: Vec::new(),
             usage: Usage::default(),
             emit,
+            trace: None,
+        }
+    }
+
+    /// Also report every tool call's input and full result, for a debug log.
+    pub fn with_trace(mut self, trace: Tracer) -> Agent {
+        self.trace = Some(trace);
+        self
+    }
+
+    fn trace(&self, t: Trace) {
+        if let Some(f) = &self.trace {
+            f(t);
         }
     }
 
@@ -253,7 +287,17 @@ impl Agent {
                         name: name.clone(),
                         summary: Tools::describe(&name, &input),
                     });
+                    self.trace(Trace::ToolCall {
+                        id: id.clone(),
+                        name: name.clone(),
+                        input: input.clone(),
+                    });
                     let out = self.tools.call(&name, &input, cancel).await;
+                    self.trace(Trace::ToolResult {
+                        id: id.clone(),
+                        is_error: out.is_error,
+                        content: out.content.clone(),
+                    });
                     (self.emit)(Event::ToolFinished {
                         id: id.clone(),
                         ok: !out.is_error,

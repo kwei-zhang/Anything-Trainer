@@ -48,6 +48,19 @@ const leftPids = new Set<number>();
 /** The AI's answer for each set of candidate processes, so it's asked once. */
 const aiAnswers = new Map<string, number | null>();
 
+/**
+ * Processes whose saved trainers were already put in the cheat table, so
+ * coming back to this page doesn't load them again. Forgotten on detach.
+ */
+const loadedFor = new Set<number>();
+
+/**
+ * The value scanner, manual addresses, code patches and the saved-trainer
+ * list. Players only get the AI builder and the cheat table; saved trainers
+ * load into the table by themselves. Set to true to bring the tools back.
+ */
+const MANUAL_TOOLS = false;
+
 export default function TrainerPage({ report, navigate }: PageProps) {
   const [session, setSession] = useState<SessionView | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -57,7 +70,10 @@ export default function TrainerPage({ report, navigate }: PageProps) {
   useEffect(() => {
     trainer.session().then(setSession, () => setSession(null));
     const off = onEvent<SessionEnded>("session-ended", (e) => {
-      if (sessionRef.current) leftPids.add(sessionRef.current.pid);
+      if (sessionRef.current) {
+        leftPids.add(sessionRef.current.pid);
+        loadedFor.delete(sessionRef.current.pid);
+      }
       agentStore.clear();
       setSession(null);
       setNotice(e.message);
@@ -68,7 +84,10 @@ export default function TrainerPage({ report, navigate }: PageProps) {
   }, []);
 
   async function detach() {
-    if (session) leftPids.add(session.pid);
+    if (session) {
+      leftPids.add(session.pid);
+      loadedFor.delete(session.pid);
+    }
     const errors = await trainer.detach();
     agentStore.clear();
     setSession(null);
@@ -453,6 +472,16 @@ function Attached({
     setPendingTick((t) => t + 1);
     setError(result.problems.length ? `Some cheats couldn't be added. ${result.problems.join(" ")}` : null);
   }, []);
+  // Load the game's saved trainers into the table as soon as it's attached.
+  useEffect(() => {
+    if (loadedFor.has(session.pid)) return;
+    loadedFor.add(session.pid);
+    (async () => {
+      const saved = (await profiles.list()).filter((p) => p.forAttached && p.cheats.length > 0);
+      for (const p of saved) await applyTrainer(p.id);
+    })().catch((e) => setError(`Couldn't load the saved trainer: ${message(e)}`));
+  }, [session.pid, applyTrainer]);
+
   const cheatSaved = useCallback(
     (id: string) => {
       setSavedTick((t) => t + 1);
@@ -493,19 +522,23 @@ function Attached({
       <AiBuilder game={session.game} navigate={navigate} onCheatSaved={cheatSaved} />
       <CheatTable table={table} edit={edit} error={error} />
       <WaitingCheats refresh={pendingTick} onTable={setTable} />
-      <SavedTrainers onApply={applyTrainer} refresh={savedTick} />
-      <Scanner
-        scan={scan}
-        rows={rows}
-        onScan={(s) => {
-          setScan(s);
-          if (!s || s.snapshot) setRows([]);
-          else trainer.scanResults(0, RESULTS_SHOWN).then(setRows);
-        }}
-        onAdd={(r, type) => edit(() => trainer.addValue("", r.address, type))}
-      />
-      <AddAddress onAdd={(label, address, type) => edit(() => trainer.addValue(label, address, type))} />
-      <PatchFinder onAdd={(label, address, bytes) => edit(() => trainer.addPatch(label, address, bytes))} />
+      {MANUAL_TOOLS && (
+        <>
+          <SavedTrainers onApply={applyTrainer} refresh={savedTick} />
+          <Scanner
+            scan={scan}
+            rows={rows}
+            onScan={(s) => {
+              setScan(s);
+              if (!s || s.snapshot) setRows([]);
+              else trainer.scanResults(0, RESULTS_SHOWN).then(setRows);
+            }}
+            onAdd={(r, type) => edit(() => trainer.addValue("", r.address, type))}
+          />
+          <AddAddress onAdd={(label, address, type) => edit(() => trainer.addValue(label, address, type))} />
+          <PatchFinder onAdd={(label, address, bytes) => edit(() => trainer.addPatch(label, address, bytes))} />
+        </>
+      )}
     </>
   );
 }
@@ -551,7 +584,9 @@ function CheatTable({
       )}
       {table.length === 0 ? (
         <div className="group group-padded row-detail">
-          No entries yet. Find a value with the scanner below, or add an address or a code patch by hand.
+          {MANUAL_TOOLS
+            ? "No entries yet. Find a value with the scanner below, or add an address or a code patch by hand."
+            : "No cheats yet. Tell the AI builder above what you want, like infinite gold. Cheats it saves appear here, and load by themselves next time you play."}
         </div>
       ) : (
         <ul className="group list">

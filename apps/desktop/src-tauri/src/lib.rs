@@ -1,6 +1,7 @@
 //! Tauri shell of Anything-Trainer: wires the Rust crates to the React UI.
 
 mod ai;
+mod buildlog;
 mod trainer;
 
 use std::path::PathBuf;
