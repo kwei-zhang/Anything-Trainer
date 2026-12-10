@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ai,
   inDesktopApp,
   onEvent,
   profiles,
@@ -33,13 +34,29 @@ const RESULTS_SHOWN = 100;
 
 const message = (e: unknown) => String(e);
 
+/** How often the app looks for the game while it isn't attached. */
+const FIND_MS = 2000;
+
+/**
+ * Processes the trainer detached from, or was detached from by the
+ * watchdog. It doesn't attach to them again by itself; a restarted game
+ * gets a new process id, so the trainer picks it up again.
+ */
+const leftPids = new Set<number>();
+
+/** The AI's answer for each set of candidate processes, so it's asked once. */
+const aiAnswers = new Map<string, number | null>();
+
 export default function TrainerPage({ report, navigate }: PageProps) {
   const [session, setSession] = useState<SessionView | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const sessionRef = useRef<SessionView | null>(null);
+  sessionRef.current = session;
 
   useEffect(() => {
     trainer.session().then(setSession, () => setSession(null));
     const off = onEvent<SessionEnded>("session-ended", (e) => {
+      if (sessionRef.current) leftPids.add(sessionRef.current.pid);
       agentStore.clear();
       setSession(null);
       setNotice(e.message);
@@ -50,6 +67,7 @@ export default function TrainerPage({ report, navigate }: PageProps) {
   }, []);
 
   async function detach() {
+    if (session) leftPids.add(session.pid);
     const errors = await trainer.detach();
     agentStore.clear();
     setSession(null);
@@ -63,7 +81,7 @@ export default function TrainerPage({ report, navigate }: PageProps) {
   return (
     <>
       <h1>Trainer</h1>
-      <p className="subtitle">Attach to a running game, find values, and toggle cheats with hotkeys.</p>
+      <p className="subtitle">Start the game and the trainer attaches by itself. Toggle cheats with hotkeys.</p>
       {notice && (
         <div className="group group-padded hero-row callout" role="status">
           <span className="tile accent">
@@ -125,31 +143,117 @@ function Empty({ title, text, action }: { title: string; text: string; action: R
 
 // ---------- Before attaching ----------
 
+type Finding =
+  | { phase: "looking" }
+  | { phase: "waiting" }
+  | { phase: "asking"; processes: ProcessInfo[] }
+  | { phase: "attaching"; process: ProcessInfo; by: "pattern" | "ai" | "you" }
+  | { phase: "choose"; processes: ProcessInfo[]; note: string | null }
+  | { phase: "left"; process: ProcessInfo };
+
+/**
+ * Waits for the game and attaches to it, like a stand-alone trainer. The
+ * game's process is picked from its file name first; when that leaves more
+ * than one, the AI is asked; when the AI isn't set up or can't tell either,
+ * the player chooses.
+ */
 function AttachPanel({ report, onAttached }: { report: GameReport; onAttached: (s: SessionView) => void }) {
   const root = report.identity.root;
+  const mainExe = report.identity.mainExe;
   const verdict = VERDICT[report.assessment.verdict];
-  const [processes, setProcesses] = useState<ProcessInfo[] | null>(null);
-  const [busy, setBusy] = useState<number | null>(null);
+  const [finding, setFinding] = useState<Finding>({ phase: "looking" });
   const [error, setError] = useState<string | null>(null);
+  const [lockExe, setLockExe] = useState<string | null>(mainExe ? `${root}\\${mainExe}` : null);
+  // Process ids that failed to attach.
+  const failed = useRef(new Set<number>());
+  const busy = useRef(false);
 
-  const refresh = useCallback(() => {
-    trainer.processes(root).then(setProcesses, (e) => setError(message(e)));
-  }, [root]);
-  useEffect(refresh, [refresh]);
+  const attach = useCallback(
+    async (process: ProcessInfo, by: "pattern" | "ai" | "you") => {
+      if (busy.current) return;
+      busy.current = true;
+      setFinding({ phase: "attaching", process, by });
+      setError(null);
+      try {
+        leftPids.delete(process.pid);
+        onAttached(await trainer.attach(root, process.pid));
+      } catch (e) {
+        failed.current.add(process.pid);
+        setError(`Couldn't attach to ${process.name}: ${message(e)}`);
+        setFinding({ phase: "choose", processes: [process], note: null });
+      } finally {
+        busy.current = false;
+      }
+    },
+    [root, onAttached],
+  );
 
-  async function attach(pid: number) {
-    setBusy(pid);
-    setError(null);
+  const look = useCallback(async () => {
+    if (busy.current) return;
+    let search;
     try {
-      onAttached(await trainer.attach(root, pid));
+      search = await trainer.findGame(root, mainExe);
     } catch (e) {
       setError(message(e));
-    } finally {
-      setBusy(null);
+      return;
     }
-  }
+    if (busy.current) return;
+    if (search.status === "notRunning") {
+      setFinding({ phase: "waiting" });
+      return;
+    }
+    const candidates = search.status === "found" ? [search.process] : search.processes;
+    setLockExe(candidates[0].path);
+    if (search.status === "found") {
+      const p = search.process;
+      if (leftPids.has(p.pid)) setFinding({ phase: "left", process: p });
+      else if (failed.current.has(p.pid)) setFinding((f) => (f.phase === "choose" ? f : { phase: "choose", processes: [p], note: null }));
+      else void attach(p, "pattern");
+      return;
+    }
+    // More than one could be the game: ask the AI once per set of processes.
+    const key = `${root}|${candidates.map((p) => p.pid).sort().join(",")}`;
+    if (!aiAnswers.has(key)) {
+      busy.current = true;
+      setFinding({ phase: "asking", processes: candidates });
+      let note: string | null = null;
+      let pid: number | null = null;
+      try {
+        const pick = await ai.pickProcess(root, mainExe);
+        pid = pick.pid;
+        note = pick.note || null;
+      } catch (e) {
+        note = `The AI couldn't be asked: ${message(e)}`;
+      }
+      aiAnswers.set(key, pid);
+      busy.current = false;
+      const chosen = candidates.find((p) => p.pid === pid);
+      if (chosen && !leftPids.has(chosen.pid) && !failed.current.has(chosen.pid)) {
+        void attach(chosen, "ai");
+      } else {
+        setFinding({ phase: "choose", processes: candidates, note });
+      }
+      return;
+    }
+    const remembered = candidates.find((p) => p.pid === aiAnswers.get(key));
+    if (remembered && !leftPids.has(remembered.pid) && !failed.current.has(remembered.pid)) {
+      void attach(remembered, "ai");
+      return;
+    }
+    setFinding((f) =>
+      f.phase === "choose" && f.processes.length === candidates.length
+        ? f
+        : { phase: "choose", processes: candidates, note: null },
+    );
+  }, [root, mainExe, attach]);
 
-  const lockExe = processes?.[0]?.path ?? (report.identity.mainExe ? `${root}\\${report.identity.mainExe}` : null);
+  useEffect(() => {
+    void look();
+    const timer = setInterval(() => void look(), FIND_MS);
+    return () => clearInterval(timer);
+  }, [look]);
+
+  const name = report.identity.name;
 
   return (
     <>
@@ -160,51 +264,64 @@ function AttachPanel({ report, onAttached }: { report: GameReport; onAttached: (
             <Icon name={verdict.icon} size={20} />
           </span>
           <div className="row-text">
-            <div className="game-name">{report.identity.name}</div>
+            <div className="game-name">{name}</div>
             <div className="row-detail">{root}</div>
           </div>
           <span className={`badge ${verdict.tone}`}>{verdict.name}</span>
         </div>
       </div>
 
-      <h2 className="section-header">
-        Running Processes
-        <button className="link-button" onClick={refresh}>
-          Refresh
-        </button>
-      </h2>
+      <h2 className="section-header">Game Process</h2>
       {error && (
         <p className="error" role="alert">
           {error}
         </p>
       )}
-      <ul className="group list">
-        {processes === null ? (
+      <ul className="group list" aria-live="polite">
+        {finding.phase === "looking" ? (
           <li className="row row-detail">Looking for the game…</li>
-        ) : processes.length === 0 ? (
+        ) : finding.phase === "waiting" ? (
           <li className="row row-top">
             <div className="row-text">
-              <div className="row-title">The Game Isn't Running</div>
+              <div className="row-title">Waiting for {name}</div>
               <div className="row-detail">
-                Start {report.identity.name}, then choose Refresh.
+                Start the game. The trainer attaches as soon as it's running.
                 {!inDesktopApp && " (The browser preview has no real processes.)"}
               </div>
             </div>
           </li>
+        ) : finding.phase === "asking" ? (
+          <li className="row row-top">
+            <div className="row-text">
+              <div className="row-title">Asking the AI Which Process Is the Game…</div>
+              <div className="row-detail mono">{finding.processes.map((p) => p.name).join(", ")}</div>
+            </div>
+          </li>
+        ) : finding.phase === "attaching" ? (
+          <li className="row">
+            <div className="row-text">
+              <div className="row-title">Attaching to {finding.process.name}…</div>
+              <div className="row-detail mono">
+                PID {finding.process.pid} · {finding.by === "ai" ? "chosen by the AI" : finding.by === "you" ? "chosen by you" : "found by its file name"}
+              </div>
+            </div>
+          </li>
+        ) : finding.phase === "left" ? (
+          <ProcessRow process={finding.process} label="Attach Again" onAttach={() => attach(finding.process, "you")} />
         ) : (
-          processes.map((p) => (
-            <li key={p.pid} className="row">
+          <>
+            <li className="row row-top">
               <div className="row-text">
-                <div className="row-title">{p.name}</div>
-                <div className="row-detail mono">
-                  PID {p.pid} · {p.path}
+                <div className="row-title">Which One Is the Game?</div>
+                <div className="row-detail">
+                  {finding.note ?? "More than one process could be the game. Choose the one you play."}
                 </div>
               </div>
-              <button className="button primary small" disabled={busy !== null} onClick={() => attach(p.pid)}>
-                {busy === p.pid ? "Attaching…" : "Attach"}
-              </button>
             </li>
-          ))
+            {finding.processes.map((p) => (
+              <ProcessRow key={p.pid} process={p} label="Attach" onAttach={() => attach(p, "you")} />
+            ))}
+          </>
         )}
       </ul>
       <p className="footnote">
@@ -214,6 +331,22 @@ function AttachPanel({ report, onAttached }: { report: GameReport; onAttached: (
 
       {report.assessment.verdict === "offlineOnly" && lockExe && <OfflineLock exe={lockExe} />}
     </>
+  );
+}
+
+function ProcessRow({ process, label, onAttach }: { process: ProcessInfo; label: string; onAttach: () => void }) {
+  return (
+    <li className="row">
+      <div className="row-text">
+        <div className="row-title">{process.name}</div>
+        <div className="row-detail mono">
+          PID {process.pid} · {process.path}
+        </div>
+      </div>
+      <button className="button primary small" onClick={onAttach}>
+        {label}
+      </button>
+    </li>
   );
 }
 

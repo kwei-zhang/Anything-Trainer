@@ -14,6 +14,7 @@ pub mod agent;
 pub mod catalog;
 pub mod http;
 pub mod llm;
+pub mod pick;
 pub mod prompt;
 pub mod providers;
 pub mod tools;

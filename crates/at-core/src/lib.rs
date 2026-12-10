@@ -16,6 +16,7 @@ pub mod memory;
 pub mod patch;
 pub mod pattern;
 pub mod pe;
+pub mod pick;
 pub mod profile;
 pub mod scan;
 pub mod scanner;
