@@ -16,7 +16,7 @@ use at_agent::{
 use at_core::code;
 use at_core::memory::{FakeMemory, MemorySource, Module};
 use at_core::patch::Journal;
-use at_core::profile::{Implementation, Profile, ProfileGame, ProfileStore};
+use at_core::profile::{Engines, Implementation, Profile, ProfileGame, ProfileStore};
 use at_mem::Writer;
 use serde_json::{Value, json};
 
@@ -315,16 +315,19 @@ async fn a_scripted_hunt_saves_a_working_cheat() {
     assert_eq!(cheat.id, "infinite-gold");
     let Implementation::AobPatch {
         original, patched, ..
-    } = &cheat.implementation;
+    } = &cheat.implementation
+    else {
+        panic!("not a code patch");
+    };
     assert_eq!(
         (original.as_str(), patched.as_str()),
         ("29 41 10", "90 90 90")
     );
     assert_eq!(
         cheat
-            .resolve(&*game.mem, &game.modules().unwrap())
+            .resolve(&*game.mem, &game.modules().unwrap(), &Engines::default())
             .unwrap()
-            .address,
+            .address(),
         CODE
     );
 

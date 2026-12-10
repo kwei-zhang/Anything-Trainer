@@ -373,6 +373,10 @@ impl GameAccess for LiveGame {
     ) -> Res<Vec<Writer>> {
         self.live.session.find_writers(addr, size, duration, cancel)
     }
+
+    fn executor(&self) -> Option<&dyn at_core::unity::batch::Executor> {
+        Some(&self.live.session)
+    }
 }
 
 fn game_info(live: &Live) -> GameInfo {

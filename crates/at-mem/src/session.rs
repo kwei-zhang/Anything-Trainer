@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use at_core::code::{self, Instr, MAX_INSTRUCTION};
 use at_core::guard::Verdict;
-use at_core::memory::{MemorySource, Module, Region, describe_address};
+use at_core::memory::{Locator, MemorySource, Module, Region, describe_address};
 use at_core::patch::{Journal, PatchRecord};
+use at_core::unity::batch::Executor;
 use serde::Serialize;
 
 /// How often frozen values are written back.
@@ -59,6 +60,22 @@ pub(crate) trait Target: MemorySource + Send + 'static {
     ) -> Result<Vec<(u64, u32)>, String> {
         Err("Finding what writes a value isn't supported on this system.".into())
     }
+    /// Reserve memory in the game, for calls into its scripting runtime.
+    fn alloc(&self, _size: usize, _executable: bool) -> Result<u64, String> {
+        Err("Calling into the game isn't supported on this system.".into())
+    }
+    fn free(&self, _addr: u64) {}
+    /// Run `start(param)` on a new thread in the game and wait for it.
+    fn run_thread(&self, _start: u64, _param: u64, _timeout: Duration) -> Result<(), String> {
+        Err("Calling into the game isn't supported on this system.".into())
+    }
+}
+
+/// A value written back over and over while frozen.
+#[derive(Clone)]
+struct Freeze {
+    locator: Locator,
+    bytes: Vec<u8>,
 }
 
 /// An instruction that wrote a watched address.
@@ -91,7 +108,7 @@ struct Inner {
     target: Box<dyn Target + Sync>,
     info: SessionInfo,
     journal: Mutex<Journal>,
-    freezes: Mutex<HashMap<u64, (u64, Vec<u8>)>>,
+    freezes: Mutex<HashMap<u64, Freeze>>,
     alive: AtomicBool,
     watching: Mutex<()>,
     on_stop: StopHandler,
@@ -167,13 +184,20 @@ impl Session {
     /// Write `bytes` at `addr` every [`FREEZE_INTERVAL`] until cleared.
     /// `key` identifies the freeze; setting it again replaces it.
     pub fn set_freeze(&self, key: u64, addr: u64, bytes: Vec<u8>) -> Result<(), String> {
+        self.set_freeze_at(key, Locator::fixed(addr), bytes)
+    }
+
+    /// Like [`set_freeze`](Self::set_freeze), but the address is looked up
+    /// through `locator` on every write, and skipped while it can't be.
+    pub fn set_freeze_at(&self, key: u64, locator: Locator, bytes: Vec<u8>) -> Result<(), String> {
         self.inner.check_alive()?;
+        let addr = locator.resolve(&*self.inner.target)?;
         self.inner.target.write(addr, &bytes)?;
         self.inner
             .freezes
             .lock()
             .unwrap()
-            .insert(key, (addr, bytes));
+            .insert(key, Freeze { locator, bytes });
         Ok(())
     }
 
@@ -265,6 +289,28 @@ impl Drop for Session {
     }
 }
 
+/// Calls into the game go through the session so they stop when it ends.
+impl Executor for Session {
+    fn alloc(&self, size: usize, executable: bool) -> Result<u64, String> {
+        self.inner.check_alive()?;
+        if self.inner.info.arch != "x64" {
+            return Err("Calling into the game works only for 64-bit games.".into());
+        }
+        self.inner.target.alloc(size, executable)
+    }
+
+    fn free(&self, addr: u64) {
+        if self.is_active() {
+            self.inner.target.free(addr);
+        }
+    }
+
+    fn run_thread(&self, start: u64, param: u64, timeout: Duration) -> Result<(), String> {
+        self.inner.check_alive()?;
+        self.inner.target.run_thread(start, param, timeout)
+    }
+}
+
 /// Reads and writes go through the session so they stop when it ends.
 impl MemorySource for Session {
     fn regions(&self) -> Result<Vec<Region>, String> {
@@ -297,10 +343,11 @@ fn run(inner: Arc<Inner>) {
                 break;
             }
         }
-        let freezes: Vec<(u64, Vec<u8>)> =
-            inner.freezes.lock().unwrap().values().cloned().collect();
-        for (addr, bytes) in freezes {
-            let _ = inner.target.write(addr, &bytes);
+        let freezes: Vec<Freeze> = inner.freezes.lock().unwrap().values().cloned().collect();
+        for f in freezes {
+            if let Ok(addr) = f.locator.resolve(&*inner.target) {
+                let _ = inner.target.write(addr, &f.bytes);
+            }
         }
         tick = tick.wrapping_add(1);
         thread::sleep(FREEZE_INTERVAL);
@@ -443,6 +490,39 @@ pub(crate) mod tests {
             .unwrap();
         thread::sleep(FREEZE_INTERVAL * 3);
         assert_eq!(read_u32(&h.session, GOLD), 1);
+    }
+
+    #[test]
+    fn freezes_follow_their_pointer_chain() {
+        let h = harness();
+        // A chain through memory that doesn't exist can't be frozen.
+        let slot = GOLD - 8;
+        h.session
+            .inner
+            .target
+            .write(GOLD, &0u32.to_le_bytes())
+            .unwrap();
+        let loc = Locator {
+            base: slot,
+            hops: vec![8],
+            guard: None,
+            checks: Vec::new(),
+        };
+        assert!(
+            h.session
+                .set_freeze_at(1, loc.clone(), 77u32.to_le_bytes().to_vec())
+                .is_err()
+        );
+        let fixed = Locator::fixed(GOLD);
+        h.session
+            .set_freeze_at(2, fixed, 42u32.to_le_bytes().to_vec())
+            .unwrap();
+        h.session
+            .inner
+            .target
+            .write(GOLD, &1u32.to_le_bytes())
+            .unwrap();
+        wait_for(|| read_u32(&h.session, GOLD) == 42);
     }
 
     #[test]

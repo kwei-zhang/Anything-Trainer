@@ -329,6 +329,8 @@ export interface EntryView {
   active: boolean;
   hotkey: string | null;
   current: string | null;
+  /** The value a saved cheat holds while on. */
+  held: string | null;
 }
 
 export interface MatchView {
@@ -684,6 +686,7 @@ const mock = (() => {
         active: false,
         hotkey: null,
         current: null,
+        held: null,
       });
       return this.tableView();
     },

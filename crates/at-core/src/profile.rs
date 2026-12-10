@@ -12,9 +12,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::identify::GameIdentity;
-use crate::memory::{MemorySource, Module};
+use crate::memory::{Locator, MemorySource, Module};
 use crate::pattern::{self, Pattern, Scope};
-use crate::value::{format_address, format_hex_bytes, parse_hex_bytes};
+use crate::unity::{self, Root, Runtime};
+use crate::unreal::{self, Unreal};
+use crate::value::{ValueType, format_address, format_hex_bytes, parse_hex_bytes};
 
 pub const SCHEMA: u32 = 1;
 /// Longest patch a cheat may apply.
@@ -78,14 +80,177 @@ pub enum Implementation {
         /// Bytes written while the cheat is on, as hex.
         patched: String,
     },
+    /// Hold a field of a Unity game's C# objects, found by name through the
+    /// game's scripting runtime each time.
+    #[serde(rename_all = "camelCase")]
+    UnityField {
+        /// Assembly that defines `class`, like "Assembly-CSharp".
+        assembly: String,
+        /// "Namespace.Class".
+        class: String,
+        root: FieldRoot,
+        /// Field names from `class` to the value, each in the previous
+        /// field's type: ["Instance", "player", "gold"].
+        path: Vec<String>,
+        value_type: ValueType,
+        /// Value held while the cheat is on. Without one, the value at the
+        /// moment it is switched on is held.
+        #[serde(default)]
+        value: Option<String>,
+    },
+    /// Make a C# method of a Unity game return at once, found by name.
+    #[serde(rename_all = "camelCase")]
+    UnityMethod {
+        assembly: String,
+        class: String,
+        method: String,
+        /// Parameter count, to pick one overload.
+        #[serde(default)]
+        params: Option<u32>,
+        action: MethodAction,
+        /// The returned value, for `return_int` and `return_float`.
+        #[serde(default)]
+        value: Option<String>,
+    },
+    /// Hold a property of an Unreal game's objects, found by name through
+    /// the game's reflection data each time.
+    #[serde(rename_all = "camelCase")]
+    UnrealField {
+        root: UnrealRoot,
+        /// For root `instance`: the class, like "BP_Hero_C", and its
+        /// package when the name is ambiguous.
+        #[serde(default)]
+        class: Option<String>,
+        #[serde(default)]
+        package: Option<String>,
+        /// Property names from the root to the value, with [i] for list
+        /// items: ["OwningGameInstance", "LocalPlayers[0]", ...].
+        path: Vec<String>,
+        value_type: ValueType,
+        #[serde(default)]
+        value: Option<String>,
+    },
+}
+
+/// Where a [`Implementation::UnrealField`] path starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnrealRoot {
+    /// The current world (GWorld): survives level changes.
+    World,
+    /// The only live object of the class.
+    Instance,
+}
+
+/// Connections to a game engine's own data, for cheats that are found by
+/// name.
+#[derive(Default, Clone, Copy)]
+pub struct Engines<'r, 'a> {
+    pub unity: Option<&'r Runtime<'a>>,
+    pub unreal: Option<&'r Unreal<'a>>,
+}
+
+impl<'r, 'a> Engines<'r, 'a> {
+    pub fn unity(rt: &'r Runtime<'a>) -> Self {
+        Engines {
+            unity: Some(rt),
+            unreal: None,
+        }
+    }
+
+    pub fn unreal(ue: &'r Unreal<'a>) -> Self {
+        Engines {
+            unity: None,
+            unreal: Some(ue),
+        }
+    }
+}
+
+/// Where a [`Implementation::UnityField`] path starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldRoot {
+    /// The first field is a static field of the class.
+    Static,
+    /// The first field belongs to the only live object of the class.
+    Instance,
+}
+
+/// What a patched Unity method does instead of its own code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MethodAction {
+    /// Return immediately (methods that return nothing).
+    Skip,
+    /// Return a whole number (int, bool: 1 is true).
+    ReturnInt,
+    /// Return a float.
+    ReturnFloat,
+}
+
+impl MethodAction {
+    /// The x64 code written over the method's start.
+    pub fn code(self, value: Option<&str>) -> Result<Vec<u8>, String> {
+        let need = || value.map(str::trim).ok_or("This action needs a value.");
+        Ok(match self {
+            MethodAction::Skip => vec![0xC3],
+            MethodAction::ReturnInt => {
+                let v = need()?;
+                let n: i64 = v
+                    .parse()
+                    .map_err(|_| format!("'{v}' isn't a whole number."))?;
+                let n = i32::try_from(n).map_err(|_| format!("{v} is too large."))?;
+                // mov eax, n ; ret
+                let mut c = vec![0xB8];
+                c.extend_from_slice(&n.to_le_bytes());
+                c.push(0xC3);
+                c
+            }
+            MethodAction::ReturnFloat => {
+                let v = need()?;
+                let f: f32 = v.parse().map_err(|_| format!("'{v}' isn't a number."))?;
+                // mov eax, bits ; movd xmm0, eax ; ret
+                let mut c = vec![0xB8];
+                c.extend_from_slice(&f.to_bits().to_le_bytes());
+                c.extend_from_slice(&[0x66, 0x0F, 0x6E, 0xC0, 0xC3]);
+                c
+            }
+        })
+    }
 }
 
 /// A cheat located in the running game.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Resolved {
-    pub address: u64,
-    pub original: Vec<u8>,
-    pub patched: Vec<u8>,
+pub enum Resolved {
+    /// Write `patched` over `original` at `address` while on.
+    Patch {
+        address: u64,
+        original: Vec<u8>,
+        patched: Vec<u8>,
+    },
+    /// Keep writing a value where `locator` leads while on.
+    Value {
+        locator: Locator,
+        /// Where it leads now.
+        address: u64,
+        value_type: ValueType,
+        /// The value to hold; None holds the value found at switch-on.
+        hold: Option<Vec<u8>>,
+    },
+}
+
+impl Resolved {
+    pub fn address(&self) -> u64 {
+        match self {
+            Resolved::Patch { address, .. } | Resolved::Value { address, .. } => *address,
+        }
+    }
+}
+
+const MAX_PATH: usize = 8;
+
+fn names_ok(names: &[&str]) -> bool {
+    names.iter().all(|n| !n.trim().is_empty() && n.len() <= 512)
 }
 
 impl Cheat {
@@ -129,20 +294,218 @@ impl Cheat {
                 }
                 Ok(())
             }
+            Implementation::UnityField {
+                assembly,
+                class,
+                path,
+                value_type,
+                value,
+                ..
+            } => {
+                let mut names = vec![assembly.as_str(), class.as_str()];
+                names.extend(path.iter().map(String::as_str));
+                if path.is_empty() || path.len() > MAX_PATH || !names_ok(&names) {
+                    return Err(format!(
+                        "“{}” needs an assembly, a class and 1 to {MAX_PATH} field names.",
+                        self.name
+                    ));
+                }
+                if let Some(v) = value {
+                    value_type.encode_text(v)?;
+                }
+                Ok(())
+            }
+            Implementation::UnityMethod {
+                assembly,
+                class,
+                method,
+                action,
+                value,
+                ..
+            } => {
+                if !names_ok(&[assembly, class, method]) {
+                    return Err(format!(
+                        "“{}” needs an assembly, a class and a method.",
+                        self.name
+                    ));
+                }
+                action.code(value.as_deref())?;
+                Ok(())
+            }
+            Implementation::UnrealField {
+                root,
+                class,
+                package,
+                path,
+                value_type,
+                value,
+            } => {
+                let mut names: Vec<&str> = path.iter().map(String::as_str).collect();
+                names.extend(class.as_deref());
+                names.extend(package.as_deref());
+                if path.is_empty() || path.len() > MAX_PATH || !names_ok(&names) {
+                    return Err(format!(
+                        "“{}” needs 1 to {MAX_PATH} property names.",
+                        self.name
+                    ));
+                }
+                if *root == UnrealRoot::Instance && class.is_none() {
+                    return Err(format!(
+                        "“{}” starts at an object but doesn't say of which class.",
+                        self.name
+                    ));
+                }
+                if let Some(v) = value {
+                    value_type.encode_text(v)?;
+                }
+                Ok(())
+            }
         }
     }
 
+    /// Whether resolving it needs the game's Unity runtime.
+    pub fn needs_unity(&self) -> bool {
+        matches!(
+            self.implementation,
+            Implementation::UnityField { .. } | Implementation::UnityMethod { .. }
+        )
+    }
+
+    /// Whether resolving it needs the game's Unreal reflection data.
+    pub fn needs_unreal(&self) -> bool {
+        matches!(self.implementation, Implementation::UnrealField { .. })
+    }
+
     /// Find the cheat in the running game, checking the bytes there are
-    /// the ones it was made for.
-    pub fn resolve(&self, mem: &dyn MemorySource, modules: &[Module]) -> Result<Resolved, String> {
+    /// the ones it was made for. Unity and Unreal cheats need the engine's
+    /// connection in `engines`.
+    pub fn resolve(
+        &self,
+        mem: &dyn MemorySource,
+        modules: &[Module],
+        engines: &Engines,
+    ) -> Result<Resolved, String> {
         self.validate()?;
-        let Implementation::AobPatch {
-            module,
-            pattern,
-            offset,
-            original,
-            patched,
-        } = &self.implementation;
+        let unity = engines.unity;
+        let no_unity = || {
+            format!(
+                "“{}” needs the game's Unity runtime, which isn't available.",
+                self.name
+            )
+        };
+        let (module, pattern, offset, original, patched) = match &self.implementation {
+            Implementation::AobPatch {
+                module,
+                pattern,
+                offset,
+                original,
+                patched,
+            } => (module, pattern, offset, original, patched),
+            Implementation::UnityField {
+                assembly,
+                class,
+                root,
+                path,
+                value_type,
+                value,
+            } => {
+                let rt = unity.ok_or_else(no_unity)?;
+                let root = match root {
+                    FieldRoot::Static => Root::Static,
+                    FieldRoot::Instance => Root::Instance(None),
+                };
+                let found = rt
+                    .locate(Some(assembly), class, root, path)
+                    .map_err(|e| format!("“{}”: {e}", self.name))?;
+                let address = found.locator.resolve(mem)?;
+                if let Some(t) = found.value_type
+                    && t.size() != value_type.size()
+                {
+                    return Err(format!(
+                        "“{}”: {} is now a {}, not a {}. The game may have been updated.",
+                        self.name,
+                        found.field.display_name(),
+                        found.field.type_name,
+                        value_type.label()
+                    ));
+                }
+                return Ok(Resolved::Value {
+                    locator: found.locator,
+                    address,
+                    value_type: *value_type,
+                    hold: value
+                        .as_deref()
+                        .map(|v| value_type.encode_text(v))
+                        .transpose()?,
+                });
+            }
+            Implementation::UnityMethod {
+                assembly,
+                class,
+                method,
+                params,
+                action,
+                value,
+            } => {
+                let rt = unity.ok_or_else(no_unity)?;
+                let at = |e: String| format!("“{}”: {e}", self.name);
+                let c = rt.find_class(Some(assembly), class).map_err(at)?;
+                let (_, m) = rt.find_method(&c, method, *params).map_err(at)?;
+                let address = rt.method_code(&m).map_err(at)?;
+                let patched = action.code(value.as_deref())?;
+                let mut original = vec![0u8; patched.len()];
+                mem.read(address, &mut original)?;
+                return Ok(Resolved::Patch {
+                    address,
+                    original,
+                    patched,
+                });
+            }
+            Implementation::UnrealField {
+                root,
+                class,
+                package,
+                path,
+                value_type,
+                value,
+            } => {
+                let ue = engines.unreal.ok_or_else(|| {
+                    format!(
+                        "“{}” needs the game's Unreal data, which couldn't be read.",
+                        self.name
+                    )
+                })?;
+                let root = match root {
+                    UnrealRoot::World => unreal::Root::World,
+                    UnrealRoot::Instance => unreal::Root::Instance(None),
+                };
+                let found = ue
+                    .locate(root, package.as_deref(), class.as_deref(), path)
+                    .map_err(|e| format!("“{}”: {e}", self.name))?;
+                let address = found.locator.resolve(mem)?;
+                match found.value_type {
+                    Some(t) if t.size() == value_type.size() => {}
+                    _ => {
+                        return Err(format!(
+                            "“{}”: {} is now a {}, not a {}. The game may have been updated.",
+                            self.name,
+                            found.field.display_name(),
+                            found.field.type_name,
+                            value_type.label()
+                        ));
+                    }
+                }
+                return Ok(Resolved::Value {
+                    locator: found.locator,
+                    address,
+                    value_type: *value_type,
+                    hold: value
+                        .as_deref()
+                        .map(|v| value_type.encode_text(v))
+                        .transpose()?,
+                });
+            }
+        };
         let m = modules
             .iter()
             .find(|m| m.name.eq_ignore_ascii_case(module))
@@ -185,12 +548,39 @@ impl Cheat {
                 format_hex_bytes(&original)
             ));
         }
-        Ok(Resolved {
+        Ok(Resolved::Patch {
             address,
             original,
             patched,
         })
     }
+}
+
+/// The Unity runtime of a game, when the profile has cheats that need it.
+pub fn unity_for<'a>(
+    profile: &Profile,
+    exec: &'a dyn unity::Executor,
+    modules: &[Module],
+) -> Option<Result<Runtime<'a>, String>> {
+    profile
+        .cheats
+        .iter()
+        .any(Cheat::needs_unity)
+        .then(|| Runtime::new(exec, modules))
+}
+
+/// The Unreal reflection data of a game, when the profile has cheats that
+/// need it.
+pub fn unreal_for<'a>(
+    profile: &Profile,
+    mem: &'a dyn MemorySource,
+    modules: &[Module],
+) -> Option<Result<Unreal<'a>, String>> {
+    profile
+        .cheats
+        .iter()
+        .any(Cheat::needs_unreal)
+        .then(|| Unreal::new(mem, modules))
 }
 
 impl Profile {
@@ -399,14 +789,20 @@ mod tests {
     fn resolves_a_patch_and_checks_original_bytes() {
         let (mem, modules) = memory();
         let c = cheat("No damage", "55 48 29 ?? 10", 2, "29 41 10", "90 90 90");
-        let r = c.resolve(&mem, &modules).unwrap();
-        assert_eq!(r.address, BASE + 0x42);
-        assert_eq!(r.patched, vec![0x90; 3]);
+        let r = c.resolve(&mem, &modules, &Engines::default()).unwrap();
+        assert_eq!(
+            r,
+            Resolved::Patch {
+                address: BASE + 0x42,
+                original: vec![0x29, 0x41, 0x10],
+                patched: vec![0x90; 3]
+            }
+        );
 
         let wrong = cheat("No damage", "55 48 29 ?? 10", 2, "29 41 11", "90 90 90");
         assert!(
             wrong
-                .resolve(&mem, &modules)
+                .resolve(&mem, &modules, &Engines::default())
                 .unwrap_err()
                 .contains("updated")
         );
@@ -414,13 +810,17 @@ mod tests {
         let missing = cheat("No damage", "55 48 2B", 2, "29", "90");
         assert!(
             missing
-                .resolve(&mem, &modules)
+                .resolve(&mem, &modules, &Engines::default())
                 .unwrap_err()
                 .contains("wasn't found")
         );
 
         let many = cheat("Breaks", "CC CC", 0, "CC", "90");
-        assert!(many.resolve(&mem, &modules).unwrap_err().contains("places"));
+        assert!(
+            many.resolve(&mem, &modules, &Engines::default())
+                .unwrap_err()
+                .contains("places")
+        );
     }
 
     #[test]
@@ -486,6 +886,140 @@ mod tests {
         identity.store = Store::Steam { app_id: 11 };
         identity.main_exe = Some(PathBuf::from("dummy-game.exe"));
         assert!(!p.matches(&identity));
+    }
+
+    fn unity_cheat(implementation: Implementation) -> Cheat {
+        Cheat {
+            id: String::new(),
+            name: "Unity cheat".into(),
+            description: String::new(),
+            hotkey: None,
+            implementation,
+        }
+    }
+
+    #[test]
+    fn unity_cheats_resolve_through_the_runtime() {
+        use crate::unity::Backend;
+        use crate::unity::fake::{FakeClass, FakeField, FakeMethod, FakeRuntime, static_data};
+
+        let mut player = FakeClass::new(0, "Game", "Player");
+        player.fields = vec![FakeField::new("gold", "System.Int32", 0x8).statik()];
+        player.methods = vec![FakeMethod {
+            name: "TakeDamage".into(),
+            params: 1,
+            returns: "System.Void".into(),
+            code: 0x1_5000_0000,
+            is_static: false,
+        }];
+        let game = FakeRuntime::new(Backend::Mono, &["Assembly-CSharp"], vec![player], true);
+        game.mem
+            .add_region(0x1_5000_0000, vec![0x55, 0x48, 0x8B, 0xEC], false, true);
+        let modules = game.modules();
+        let rt = Runtime::new(&game, &modules).unwrap();
+
+        let gold = unity_cheat(Implementation::UnityField {
+            assembly: "Assembly-CSharp".into(),
+            class: "Game.Player".into(),
+            root: FieldRoot::Static,
+            path: vec!["gold".into()],
+            value_type: ValueType::I32,
+            value: Some("99999".into()),
+        });
+        assert!(gold.needs_unity());
+        assert!(gold.resolve(&game, &modules, &Engines::default()).is_err());
+        match gold.resolve(&game, &modules, &Engines::unity(&rt)).unwrap() {
+            Resolved::Value { address, hold, .. } => {
+                assert_eq!(address, static_data(0) + 8);
+                assert_eq!(hold, Some(99999i32.to_le_bytes().to_vec()));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let wrong_type = unity_cheat(Implementation::UnityField {
+            assembly: "Assembly-CSharp".into(),
+            class: "Game.Player".into(),
+            root: FieldRoot::Static,
+            path: vec!["gold".into()],
+            value_type: ValueType::F64,
+            value: None,
+        });
+        assert!(
+            wrong_type
+                .resolve(&game, &modules, &Engines::unity(&rt))
+                .unwrap_err()
+                .contains("updated")
+        );
+
+        let god = unity_cheat(Implementation::UnityMethod {
+            assembly: "Assembly-CSharp".into(),
+            class: "Player".into(),
+            method: "TakeDamage".into(),
+            params: None,
+            action: MethodAction::Skip,
+            value: None,
+        });
+        assert_eq!(
+            god.resolve(&game, &modules, &Engines::unity(&rt)).unwrap(),
+            Resolved::Patch {
+                address: 0x1_5000_0000,
+                original: vec![0x55],
+                patched: vec![0xC3],
+            }
+        );
+        let v = serde_json::to_value(&god).unwrap();
+        assert_eq!(v["implementation"]["type"], "unity_method");
+        assert_eq!(v["implementation"]["action"], "skip");
+        let v = serde_json::to_value(&gold).unwrap();
+        assert_eq!(v["implementation"]["root"], "static");
+        assert_eq!(v["implementation"]["valueType"], "i32");
+    }
+
+    #[test]
+    fn unreal_cheats_are_checked_and_saved_by_name() {
+        let cheat = |root, class: Option<&str>, path: &[&str]| {
+            unity_cheat(Implementation::UnrealField {
+                root,
+                class: class.map(String::from),
+                package: None,
+                path: path.iter().map(|p| p.to_string()).collect(),
+                value_type: ValueType::I32,
+                value: Some("99999".into()),
+            })
+        };
+        let gold = cheat(UnrealRoot::World, None, &["OwningGameInstance", "Gold"]);
+        assert!(gold.validate().is_ok());
+        assert!(gold.needs_unreal() && !gold.needs_unity());
+        let v = serde_json::to_value(&gold).unwrap();
+        assert_eq!(v["implementation"]["type"], "unreal_field");
+        assert_eq!(v["implementation"]["root"], "world");
+        let back: Cheat = serde_json::from_value(v).unwrap();
+        assert_eq!(back, gold);
+        assert!(
+            gold.resolve(&FakeMemory::new(), &[], &Engines::default())
+                .unwrap_err()
+                .contains("Unreal")
+        );
+        let nameless = cheat(UnrealRoot::Instance, None, &["Gold"]);
+        assert!(nameless.validate().unwrap_err().contains("which class"));
+        assert!(cheat(UnrealRoot::World, None, &[]).validate().is_err());
+    }
+
+    #[test]
+    fn method_actions_assemble_returns() {
+        assert_eq!(MethodAction::Skip.code(None).unwrap(), vec![0xC3]);
+        assert_eq!(
+            MethodAction::ReturnInt.code(Some("1")).unwrap(),
+            vec![0xB8, 1, 0, 0, 0, 0xC3]
+        );
+        let f = MethodAction::ReturnFloat.code(Some("2.5")).unwrap();
+        let text: Vec<String> = crate::code::disassemble(&f, 0, "x64", 3)
+            .iter()
+            .map(|i| i.text.clone())
+            .collect();
+        assert_eq!(text, ["mov eax, 0x40200000", "movd xmm0, eax", "ret"]);
+        assert!(MethodAction::ReturnInt.code(None).is_err());
+        assert!(MethodAction::ReturnInt.code(Some("1e20")).is_err());
     }
 
     #[test]

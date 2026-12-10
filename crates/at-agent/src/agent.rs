@@ -11,7 +11,7 @@ use crate::llm::{
     ChatRequest, ChatResponse, LlmError, LlmProvider, Message, Part, Role, Stop, ToolSpec, Usage,
 };
 use crate::prompt;
-use crate::tools::{Emitter, GameInfo, Tools, specs};
+use crate::tools::{Emitter, GameInfo, Tools, specs_for};
 
 /// Most model calls for one message from the player.
 pub const MAX_STEPS: usize = 60;
@@ -118,7 +118,7 @@ impl Agent {
         Agent {
             provider,
             tools,
-            specs: specs(),
+            specs: specs_for(game),
             system: prompt::system(game),
             messages: Vec::new(),
             usage: Usage::default(),
