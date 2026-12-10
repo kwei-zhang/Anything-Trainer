@@ -1,6 +1,6 @@
 # Anything-Trainer: project plan
 
-Status: Phases 0 to 5 are built: scaffold, guard and detection, memory engine and runtime, the AI agent with the scan route, the Unity route (Mono and IL2CPP) and the Unreal route (UE4 and UE5). Phases 4 and 5 together are Mode 1 (see [Two modes](#two-modes)). Both are tested against simulated engines only and still need a try on Windows with real Unity and Unreal games. Phase 6 (Mode 2: script and dynamic engines) and Phase 7 (hardening) are not built yet.
+Status: Phases 0 to 6 are built: scaffold, guard and detection, memory engine and runtime, the AI agent with the scan route, the Unity route (Mono and IL2CPP), the Unreal route (UE4 and UE5), and Mode 2 for script engines (save-file editing and values found again each session). Phases 4 and 5 together are Mode 1 and Phase 6 is Mode 2 (see [Two modes](#two-modes)). They are tested against simulated engines and hand-built save files only, and still need a try on Windows with real games. Phase 7 (hardening) is not built yet.
 
 ## Goal
 
@@ -116,11 +116,9 @@ The deny list always wins over other evidence.
 Games fall into two groups by how much the engine tells us about the game's data.
 
 - **Mode 1: engines that name their data (Unity, Unreal).** The engine keeps the names of the game's classes and fields in memory, so the AI finds values by name (`Player.gold`, `HeroCharacter.Health`), reads them through the engine's own data, and saves cheats that find them by name again after restarts and updates. The scan route covers what names can't, such as stopping damage with a code patch. Built in Phases 4 and 5.
-- **Mode 2: script and dynamic engines (Godot, GameMaker, RPG Maker, Ren'Py, .NET/XNA and other interpreted or JIT-compiled games).** Values live in the script runtime's own objects, often move around in memory, and the code that writes them is the interpreter's, shared by the whole game, so code patches can't be made or saved. Two approaches instead, planned for Phase 6:
-  - **CE-style value changes:** scan, write and freeze values during a session, as Cheat Engine does, with the engine notes saying which types to scan (64-bit numbers in Godot, doubles in GameMaker). Values are found again each session rather than saved as code patches.
-  - **Save-file editing:** find the game's save files and change the values there (gold, items, stats) while the game isn't running or before a load. Each engine has a known save format (RPG Maker MV/MZ `.rpgsave`, RPG Maker XP/VX `.rvdata2`, Godot resources and JSON, GameMaker `.ini` and JSON), and the app keeps a backup of every file it changes.
-
-Until Phase 6, Mode 2 games get the scan route and the engine notes, which already tell the AI not to patch interpreter code.
+- **Mode 2: script and dynamic engines (Godot, GameMaker, RPG Maker, Ren'Py, .NET/XNA and other interpreted or JIT-compiled games).** Values live in the script runtime's own objects, often move around in memory, and the code that writes them is the interpreter's, shared by the whole game, so code patches can't be made or saved. Two approaches instead, built in Phase 6:
+  - **CE-style value changes:** scan, write and freeze values during a session, as Cheat Engine does, with scans that know how the engine tags its numbers. Saved value cheats are found again each session: the trainer asks the player what the game shows and scans for it.
+  - **Save-file editing:** find the game's save files and change the values there (gold, items, stats) before a load, with a backup of every file changed. Saved edits are applied to the newest save from the Trainer page.
 
 ## How a trainer gets generated
 
@@ -158,6 +156,21 @@ Until Phase 6, Mode 2 games get the scan route and the engine notes, which alrea
 - **Saved cheats.** `unreal_field` holds a value at such a path and finds it again by name each time the trainer loads. Stopping actions (damage, spending) uses the scan route's code patches: the AI reads the address with `ue_field` and takes it to `find_writers`.
 - 64-bit games only. Tested with simulated UE 4.22, 4.27 and 5.3 games; not yet tried with a real Unreal game.
 
+**Phase 6 as built (Mode 2):**
+- **Save files** (`at_core::saves`). A save is read as a list of values with paths (`party._gold`, `[1].party.@gold`, `store.money`) and the place of each value's bytes. An edit re-encodes only the changed values and splices them in, so the rest of the file stays as the game wrote it, then re-reads the result to check every changed value and that the file's structure is unchanged; nothing is written otherwise. Formats:
+  - JSON, and JSON in base64;
+  - RPG Maker MV `.rpgsave` (LZString in base64) and MZ `.rmmzsave` (zlib, raw or written as a string);
+  - RPG Maker XP, VX and VX Ace (Ruby Marshal 4.8, several dumps per file; numbers, floats, strings, bools, bignums; Ruby's inline number range is checked);
+  - INI and `key = value` text (GameMaker ini, Godot ConfigFile), keeping quotes and decimals as written;
+  - Godot binary variants (`store_var`, with its length prefixes kept right, and `var_to_bytes`), Godot 3 and 4 numbering, typed containers, packed int and float arrays;
+  - Ren'Py saves: the zip's `log` pickle is read without running anything; only the roots (`store.*`) are listed, not the rollback log. Signed saves are noted: Ren'Py asks the player to trust an edited save.
+  - Anything else is shown as bytes and text and edited by offset (`@0x1C:i32`). Encrypted Godot files are recognised and left alone.
+- **Finding saves** (`at_core::saves::locate`): the game folder (files in `save` folders or with save-like names), and folders named like the game under AppData (Roaming, Local, LocalLow), Documents and Saved Games, down to Godot's `Godot/app_userdata/<project>`. A saved edit records the folder relative to one of these roots and a file pattern (`file*.rpgsave`), and is applied to the newest matching file. Backups go to the app's data folder (`save-backups/<game>`), 20 per file; restoring backs up the current file too.
+- **Engine-aware scans** (`scanner::Encoding`): `godot_variant` matches only 64-bit values whose Variant type tag says int or float; `gamemaker_real` only doubles whose RValue kind is a number. Results drop a lot compared with plain scans.
+- **Saved cheats:** `save_edit` (root, folder, pattern, path and value list) and `find_value` (value type, encoding, what the player reads on screen, value to hold). Neither is applied in memory at load: the Trainer page lists save edits with Apply and Undo, and values to find with a box for the number the game shows; narrowing continues until one place is left, which goes into the cheat table with its hotkey. A value the AI found this session goes straight into the table.
+- **AI tools:** `find_saves`, `read_save` (with a search), `save_changes` (what changed since the last read, after the player saved), `edit_save` (asks once per session, then backs up), `restore_save`, `save_save_edit` and `save_find_value`; `scan_start` takes an encoding. Save tools are offered for every game. The prompt has a script-engine route for Mode 2 games, and the engine notes say where each engine keeps saves and which encoding to scan with.
+- Not handled: encrypted saves, Ruby's tagged integers in memory (RGSS games use save edits), Python objects in memory (Ren'Py uses save edits).
+
 **Built after Phase 3:**
 - The Games page shows the verdict, its reasons and the game's facts, but no longer lists the guard's raw evidence. The guard still gathers and uses it.
 - The Trainer page waits for the game and attaches by itself, like a stand-alone trainer. It finds the game's process in three steps:
@@ -173,7 +186,7 @@ Until Phase 6, Mode 2 games get the scan route and the engine notes, which alrea
 
   A general section covers values that don't match the screen: other types, values stored times 10, 100 or 1000, rounded floats, bars, encrypted values, and writers shared by the player and enemies.
 
-**Trainer profile:** a JSON file with the game identity (name, Steam app id, exe hash, engine) and a list of cheats. Each cheat has one declarative implementation type: `aob_patch`, `unity_field`, `unity_method` and `unreal_field` are built; `code_hook` and `pointer_path` are planned. Profiles contain no free-form scripts, which keeps them auditable and keeps the guard in control.
+**Trainer profile:** a JSON file with the game identity (name, Steam app id, exe hash, engine) and a list of cheats. Each cheat has one declarative implementation type: `aob_patch`, `unity_field`, `unity_method`, `unreal_field`, `save_edit` and `find_value` are built; `code_hook` and `pointer_path` are planned. Profiles contain no free-form scripts, which keeps them auditable and keeps the guard in control.
 
 ## Repo layout
 
@@ -181,7 +194,7 @@ Until Phase 6, Mode 2 games get the scan route and the engine notes, which alrea
 Cargo.toml                 Rust workspace
 crates/at-core/            guard, game identification, engine detection, profile schema,
                            scan algorithms, signature builder, Unity runtime calls,
-                           Unreal reflection reading (platform-neutral)
+                           Unreal reflection reading, save-file formats (platform-neutral)
 crates/at-mem/             Windows process backend, patch journal, runtime, hotkeys, watchdog
 crates/at-agent/           provider trait and adapters (anthropic, openai, gemini,
                            openai_compat), tool registry, agent loop, transcripts
@@ -203,7 +216,7 @@ Each phase ends in something that runs on a Windows PC.
 | 3. AI agent, scan route | Provider adapters (Anthropic and OpenAI-compatible first, then OpenAI and Gemini), provider settings, agent loop with tools, guided-hunt UI, find-what-writes debugger, saved profiles. First AI-built trainer. |
 | 4. Unity route (Mode 1) | Mono and IL2CPP: find fields and methods by name through the game's runtime; saved field and method cheats (built) |
 | 5. Unreal route (Mode 1) | UE4 and UE5: find properties by name in the game's reflection data; saved property cheats (built) |
-| 6. Script and dynamic engines (Mode 2) | Godot, GameMaker, RPG Maker, Ren'Py, .NET/XNA: CE-style value changes each session, and save-file editing with backups |
+| 6. Script and dynamic engines (Mode 2) | Godot, GameMaker, RPG Maker, Ren'Py, .NET/XNA: values found again each session with engine-aware scans, and save-file editing with backups (built) |
 | 7. Hardening and reach | Auto-repair after game updates, 32-bit code patches, `.CT` import/export, in-game overlay, code signing |
 
 Work starts with Phases 0 to 2, with a stop at the end of each phase to try the build on Windows.
@@ -226,6 +239,7 @@ Proposed after Phase 3 and kept for after Mode 1. (Reading values from screensho
   - Phase 2: run a manual scan on a single-player game.
   - Phase 3: let the AI build a trainer for one.
   - Phase 4: one Unity Mono game and one Unity IL2CPP game: `unity_search` finds the gold or health field, `unity_field` reads the value shown in game, a saved `unity_field` cheat holds it after a scene change and after restarting the game, and a saved `unity_method` cheat (such as skipping TakeDamage) works after a restart.
+  - Phase 6: real saves of an RPG Maker MV or MZ game, an RPG Maker VX Ace game, a Godot game, a GameMaker game and a Ren'Py game: `find_saves` lists the save, `read_save` shows gold or a variable, an edit loads in game, Undo puts the file back, and a saved `save_edit` applies to a newer save another day. A `find_value` cheat in a Godot or GameMaker game is found again after a restart with one or two numbers typed.
   - Phase 5: one UE4 game and one UE5 game: the trainer finds the name table, object array and GWorld (`ue_search` answers within a few seconds), `ue_field` reads a value shown in game through a path from the world, and a saved `unreal_field` cheat holds it after a level load, after respawning and after restarting the game.
 
 ## Limits and risks
@@ -234,6 +248,7 @@ Proposed after Phase 3 and kept for after Mode 1. (Reading values from screensho
 - Games protected by Denuvo or VMProtect may resist code patches; value edits usually still work.
 - The Unity route depends on the runtime's exported API. IL2CPP builds before Unity 2018.3 lack `il2cpp_image_get_class` and fall back to the scan route; obfuscated games have meaningless names. The Mono JIT may inline small methods into their callers, so patching those has no effect, and IL2CPP may share one compiled body between identical methods, so patching one patches all of them.
 - The Unreal route reads the engine's data directly. Games that encrypt their names or object array (some with custom anti-tamper), heavily modified engines, 32-bit games and Unreal Engine 3 or earlier fall back to the scan route. GWorld is taken to be the first variable in the executable's data that holds the live world. Bools that share a byte with other flags can't be held. Blueprint and C++ functions aren't patched by name; actions are stopped through the scan route's code patches. Reading every object takes a few seconds in a big game, on every Unreal tool call.
+- Save edits depend on reading each format exactly. The readers are checked against the published formats and hand-built files, not yet real saves; every edit is re-read before writing and backed up, so a wrong read fails safely. A game running with the save loaded may save over an edit, so edits are meant for the title screen. LZString, Ruby Marshal and pickle variants beyond what's listed are read as unknown binary.
 - Antivirus tools often flag memory editors. Code signing in Phase 7 reduces this.
 - Providers' safety systems may decline some reverse-engineering steps. The app reports this instead of failing silently, and the user can switch model or provider.
 - Agent quality varies widely between models. Small local models will often fail the scan route; the app warns about this rather than blocking them.

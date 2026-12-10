@@ -13,7 +13,7 @@ use std::time::Duration;
 use at_agent::catalog::ModelInfo;
 use at_agent::llm::{BoxFuture, ProviderKind};
 use at_agent::providers::{self, ProviderConfig};
-use at_agent::tools::{Emitter, GameAccess, GameInfo};
+use at_agent::tools::{Emitter, GameAccess, GameInfo, SaveAccess};
 use at_agent::{Agent, Ask, Cancel, Event, Reply, Tools, UserPort};
 use at_core::guard::Verdict;
 use at_core::memory::{MemorySource, Module};
@@ -339,6 +339,8 @@ pub async fn ai_pick_process(
 struct LiveGame {
     live: Arc<Live>,
     info: GameInfo,
+    /// Where save edits keep backups.
+    backups: Option<PathBuf>,
 }
 
 impl GameAccess for LiveGame {
@@ -348,6 +350,13 @@ impl GameAccess for LiveGame {
 
     fn memory(&self) -> &dyn MemorySource {
         &self.live.session
+    }
+
+    fn saves(&self) -> Option<SaveAccess> {
+        Some(SaveAccess {
+            places: self.live.places(),
+            backups: self.backups.clone()?,
+        })
     }
 
     fn modules(&self) -> Res<Vec<Module>> {
@@ -563,6 +572,7 @@ pub fn agent_start(
     let game = Arc::new(LiveGame {
         live: Arc::clone(&live),
         info: info.clone(),
+        backups: crate::trainer::backup_dir(&app, &live).ok(),
     });
     let tools = Arc::new(Tools::new(
         game,
@@ -728,9 +738,17 @@ pub async fn profile_apply(
             profile.game.name
         ));
     }
+    // Values the AI found this session don't need finding again.
+    let found = ai
+        .run
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|r| r.tools.found_values())
+        .unwrap_or_default();
     let problems = tauri::async_runtime::spawn_blocking({
         let (app, live) = (app.clone(), Arc::clone(&live));
-        move || crate::trainer::apply_profile(&app, &live, &profile)
+        move || crate::trainer::apply_profile(&app, &live, &profile, &found)
     })
     .await
     .map_err(|e| format!("The task stopped unexpectedly: {e}"))?;

@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 use crate::identify::GameIdentity;
 use crate::memory::{Locator, MemorySource, Module};
 use crate::pattern::{self, Pattern, Scope};
+use crate::saves::locate::{self, Places};
+use crate::saves::{self, Save};
+use crate::scanner::Encoding;
 use crate::unity::{self, Root, Runtime};
 use crate::unreal::{self, Unreal};
 use crate::value::{ValueType, format_address, format_hex_bytes, parse_hex_bytes};
@@ -130,6 +133,50 @@ pub enum Implementation {
         #[serde(default)]
         value: Option<String>,
     },
+    /// Change values in the game's newest save file, after a backup.
+    /// Mode 2 games (Godot, GameMaker, RPG Maker, Ren'Py...).
+    #[serde(rename_all = "camelCase")]
+    SaveEdit {
+        root: locate::Root,
+        /// Folder under the root, with `/`: "www/save".
+        #[serde(default)]
+        dir: String,
+        /// File name, with `*` and `?`: "file*.rpgsave".
+        pattern: String,
+        /// Values to set, by path as the save reader lists them.
+        changes: Vec<SaveChange>,
+    },
+    /// A value that moves between sessions, found again each time: the
+    /// trainer asks the player what the game shows and scans for it.
+    #[serde(rename_all = "camelCase")]
+    FindValue {
+        value_type: ValueType,
+        #[serde(default)]
+        encoding: Encoding,
+        /// What the player reads in game: "your gold".
+        ask: String,
+        #[serde(default)]
+        value: Option<String>,
+    },
+}
+
+/// One value a [`Implementation::SaveEdit`] sets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveChange {
+    pub path: String,
+    pub value: String,
+}
+
+/// Most values one save edit changes.
+pub const MAX_SAVE_CHANGES: usize = 64;
+
+/// What a save edit did.
+#[derive(Debug, Clone)]
+pub struct SaveApplied {
+    pub file: PathBuf,
+    pub backup: PathBuf,
+    /// "path: old → new", one per value.
+    pub changed: Vec<String>,
 }
 
 /// Where a [`Implementation::UnrealField`] path starts.
@@ -360,7 +407,101 @@ impl Cheat {
                 }
                 Ok(())
             }
+            Implementation::SaveEdit {
+                dir,
+                pattern,
+                changes,
+                ..
+            } => {
+                if pattern.trim().is_empty() || pattern.contains(['/', '\\']) {
+                    return Err(format!(
+                        "“{}” needs a file name pattern without folders, like file*.rpgsave.",
+                        self.name
+                    ));
+                }
+                if dir.split(['/', '\\']).any(|p| p == "..") {
+                    return Err(format!("“{}”: the save folder can't use “..”.", self.name));
+                }
+                if changes.is_empty()
+                    || changes.len() > MAX_SAVE_CHANGES
+                    || changes.iter().any(|c| c.path.trim().is_empty())
+                {
+                    return Err(format!(
+                        "“{}” must change 1 to {MAX_SAVE_CHANGES} values, each with a path.",
+                        self.name
+                    ));
+                }
+                Ok(())
+            }
+            Implementation::FindValue {
+                value_type,
+                encoding,
+                ask,
+                value,
+            } => {
+                if ask.trim().is_empty() {
+                    return Err(format!(
+                        "“{}” needs to say what the player reads in the game.",
+                        self.name
+                    ));
+                }
+                encoding.check_type(*value_type)?;
+                if let Some(v) = value {
+                    value_type.encode_text(v)?;
+                }
+                Ok(())
+            }
         }
+    }
+
+    /// Whether it is applied in the game's memory when the trainer loads.
+    /// Save edits and values found again by the player aren't.
+    pub fn in_memory(&self) -> bool {
+        !matches!(
+            self.implementation,
+            Implementation::SaveEdit { .. } | Implementation::FindValue { .. }
+        )
+    }
+
+    /// Edit the newest matching save, keeping a backup in `backup_dir`.
+    pub fn apply_save_edit(
+        &self,
+        places: &Places,
+        backup_dir: &Path,
+    ) -> Result<SaveApplied, String> {
+        self.validate()?;
+        let Implementation::SaveEdit {
+            root,
+            dir,
+            pattern,
+            changes,
+        } = &self.implementation
+        else {
+            return Err(format!("“{}” isn't a save edit.", self.name));
+        };
+        let file = locate::newest(places, *root, dir, pattern)?;
+        let bytes = read_save_file(&file)?;
+        let save = Save::open(&bytes)?;
+        let list: Vec<(String, String)> = changes
+            .iter()
+            .map(|c| (c.path.clone(), c.value.clone()))
+            .collect();
+        let out = save
+            .edit(&list)
+            .map_err(|e| format!("“{}” in {}: {e}", self.name, file.display()))?;
+        let changed = changes
+            .iter()
+            .map(|c| {
+                let old = save.leaf(&c.path).map_or("?".into(), |l| l.value.text());
+                format!("{}: {old} → {}", c.path, c.value)
+            })
+            .collect();
+        let backup = locate::write_with_backup(&file, &out, backup_dir)?;
+        Ok(SaveApplied {
+            file,
+            backup,
+            changed,
+        })
     }
 
     /// Whether resolving it needs the game's Unity runtime.
@@ -505,6 +646,12 @@ impl Cheat {
                         .transpose()?,
                 });
             }
+            Implementation::SaveEdit { .. } | Implementation::FindValue { .. } => {
+                return Err(format!(
+                    "“{}” isn't applied in memory when the trainer loads.",
+                    self.name
+                ));
+            }
         };
         let m = modules
             .iter()
@@ -554,6 +701,21 @@ impl Cheat {
             patched,
         })
     }
+}
+
+/// A save file's bytes, refusing files too large to be saves.
+pub fn read_save_file(file: &Path) -> Result<Vec<u8>, String> {
+    let size = fs::metadata(file)
+        .map_err(|e| format!("Can't read {}: {e}", file.display()))?
+        .len();
+    if size > saves::MAX_SAVE {
+        return Err(format!(
+            "{} is {} MB, too large to be a save file.",
+            file.display(),
+            size >> 20
+        ));
+    }
+    fs::read(file).map_err(|e| format!("Can't read {}: {e}", file.display()))
 }
 
 /// The Unity runtime of a game, when the profile has cheats that need it.
@@ -1003,6 +1165,86 @@ mod tests {
         let nameless = cheat(UnrealRoot::Instance, None, &["Gold"]);
         assert!(nameless.validate().unwrap_err().contains("which class"));
         assert!(cheat(UnrealRoot::World, None, &[]).validate().is_err());
+    }
+
+    #[test]
+    fn save_edits_change_the_newest_save_with_a_backup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game = tmp.path().join("game");
+        let saves = game.join("www").join("save");
+        fs::create_dir_all(&saves).unwrap();
+        let json = r#"{"party":{"_gold":500}}"#;
+        fs::write(
+            saves.join("file1.rpgsave"),
+            crate::saves::rpg_maker_mv(json),
+        )
+        .unwrap();
+        let cheat = unity_cheat(Implementation::SaveEdit {
+            root: locate::Root::Game,
+            dir: "www/save".into(),
+            pattern: "file*.rpgsave".into(),
+            changes: vec![SaveChange {
+                path: "party._gold".into(),
+                value: "99999".into(),
+            }],
+        });
+        assert!(!cheat.in_memory());
+        let v = serde_json::to_value(&cheat).unwrap();
+        assert_eq!(v["implementation"]["type"], "save_edit");
+        assert_eq!(v["implementation"]["root"], "game");
+        assert_eq!(serde_json::from_value::<Cheat>(v).unwrap(), cheat);
+
+        let places = Places {
+            game_dir: game.clone(),
+            ..Places::default()
+        };
+        let backups = tmp.path().join("backups");
+        let done = cheat.apply_save_edit(&places, &backups).unwrap();
+        assert_eq!(done.changed, ["party._gold: 500 → 99999"]);
+        let after = Save::open(&fs::read(&done.file).unwrap()).unwrap();
+        assert_eq!(
+            after.leaf("party._gold").unwrap().value,
+            crate::saves::Scalar::Int(99999)
+        );
+        assert!(done.backup.exists());
+
+        let mut bad = cheat.clone();
+        if let Implementation::SaveEdit { pattern, .. } = &mut bad.implementation {
+            *pattern = "../x".into();
+        }
+        assert!(bad.validate().is_err());
+        assert!(
+            cheat
+                .resolve(&FakeMemory::new(), &[], &Engines::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn find_value_cheats_check_the_engine_type() {
+        let find = |value_type, encoding| {
+            unity_cheat(Implementation::FindValue {
+                value_type,
+                encoding,
+                ask: "your gold".into(),
+                value: Some("9999".into()),
+            })
+        };
+        let ok = find(ValueType::I64, Encoding::GodotVariant);
+        assert!(ok.validate().is_ok() && !ok.in_memory());
+        let v = serde_json::to_value(&ok).unwrap();
+        assert_eq!(v["implementation"]["type"], "find_value");
+        assert_eq!(v["implementation"]["encoding"], "godot_variant");
+        assert!(
+            find(ValueType::I32, Encoding::GodotVariant)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            find(ValueType::F64, Encoding::GameMakerReal)
+                .validate()
+                .is_ok()
+        );
     }
 
     #[test]

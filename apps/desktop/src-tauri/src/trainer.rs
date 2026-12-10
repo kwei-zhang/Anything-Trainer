@@ -4,6 +4,7 @@
 //! goes through the attached `at_mem::Session`, which stops working the
 //! moment the watchdog ends the session.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,8 +13,9 @@ use at_core::identify::GameIdentity;
 use at_core::memory::{Locator, MemorySource, Module, describe_address};
 use at_core::pattern::{self, Pattern, Scope};
 use at_core::profile::{
-    Engines, Implementation, Profile, ProfileGame, Resolved, unity_for, unreal_for,
+    Cheat, Engines, Implementation, Profile, ProfileGame, Resolved, unity_for, unreal_for,
 };
+use at_core::saves::locate::{self, Places};
 use at_core::scanner::{Condition, Scan, ScanOptions};
 use at_core::steam::SteamClient;
 use at_core::value::{ValueType, format_address, format_hex_bytes, parse_address, parse_hex_bytes};
@@ -44,6 +46,29 @@ pub(crate) struct Live {
     pub(crate) modules: Mutex<Vec<Module>>,
     scan: Mutex<Option<Scan>>,
     table: Mutex<Table>,
+    /// Saved cheats that aren't in the table: save edits, and values the
+    /// player has to help find again.
+    pending: Mutex<Pending>,
+}
+
+#[derive(Default)]
+struct Pending {
+    saves: Vec<PendingSave>,
+    finds: Vec<PendingFind>,
+}
+
+struct PendingSave {
+    /// "profile id/cheat id".
+    key: String,
+    cheat: Cheat,
+    /// The file the last apply changed, for undo.
+    last: Option<PathBuf>,
+}
+
+struct PendingFind {
+    key: String,
+    cheat: Cheat,
+    scan: Option<Scan>,
 }
 
 #[derive(Default)]
@@ -237,6 +262,27 @@ impl Live {
             Some(t) => self.session.set_freeze_at(key, t.clone(), bytes),
             None => self.session.set_freeze(key, e.address, bytes),
         }
+    }
+
+    /// Where this game's saves may be.
+    pub(crate) fn places(&self) -> Places {
+        let exe = self.identity.main_exe.as_ref();
+        let game_dir = exe
+            .and_then(|e| e.parent())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| self.root.clone());
+        let mut names = vec![self.identity.name.clone()];
+        names.extend(
+            exe.and_then(|e| e.file_stem())
+                .map(|s| s.to_string_lossy().into_owned()),
+        );
+        names.extend(
+            self.root
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned()),
+        );
+        names.dedup();
+        Places::from_env(&game_dir, names)
     }
 
     pub(crate) fn table_view(&self) -> Vec<EntryView> {
@@ -465,6 +511,7 @@ pub async fn attach_to_process(
             next_id: 1,
             entries: Vec::new(),
         }),
+        pending: Mutex::new(Pending::default()),
     });
     let view = SessionView {
         info: live.session.info().clone(),
@@ -826,10 +873,104 @@ fn set_hotkey(app: &AppHandle, live: &Live, id: u32, hotkey: Option<String>) -> 
     Ok(())
 }
 
+/// Where save backups of the attached game go: the app's data folder.
+pub(crate) fn backup_dir(app: &AppHandle, live: &Live) -> Res<PathBuf> {
+    let name: String = live
+        .game
+        .name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    Ok(app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("save-backups")
+        .join(name.trim_matches('-')))
+}
+
+/// Keep a save edit or find-again value for the player, unless it is
+/// already there.
+fn add_pending(live: &Live, key: String, cheat: &Cheat) {
+    let mut p = live.pending.lock().unwrap();
+    match cheat.implementation {
+        Implementation::SaveEdit { .. } => {
+            if !p.saves.iter().any(|s| s.key == key) {
+                p.saves.push(PendingSave {
+                    key,
+                    cheat: cheat.clone(),
+                    last: None,
+                });
+            }
+        }
+        _ => {
+            if !p.finds.iter().any(|f| f.key == key) {
+                p.finds.push(PendingFind {
+                    key,
+                    cheat: cheat.clone(),
+                    scan: None,
+                });
+            }
+        }
+    }
+}
+
+/// Put a found-again value in the table, holding the cheat's value.
+fn add_found(app: &AppHandle, live: &Live, cheat: &Cheat, address: u64) -> Res<()> {
+    let Implementation::FindValue {
+        value_type,
+        encoding,
+        value,
+        ..
+    } = &cheat.implementation
+    else {
+        return Err("Not a value to find.".into());
+    };
+    let hold = value
+        .as_deref()
+        .map(|v| value_type.encode_text(v))
+        .transpose()?;
+    let present = live
+        .table
+        .lock()
+        .unwrap()
+        .entries
+        .iter()
+        .any(|e| e.address == address && e.label == cheat.name);
+    if present {
+        return Ok(());
+    }
+    let note = (*encoding != at_core::scanner::Encoding::Plain)
+        .then(|| format!("{}, found this session", encoding.label()));
+    let id = add_entry_at(
+        live,
+        cheat.name.clone(),
+        address,
+        None,
+        note,
+        Kind::Value {
+            value_type: *value_type,
+            frozen: None,
+            hold,
+        },
+    );
+    if let Some(h) = cheat.hotkey.clone().filter(|h| !h.trim().is_empty()) {
+        set_hotkey(app, live, id, Some(h))?;
+    }
+    Ok(())
+}
+
 /// Add a saved trainer's cheats to the cheat table, located in the running
-/// game, with their hotkeys. Cheats already in the table are skipped.
+/// game, with their hotkeys. Cheats already in the table are skipped. Save
+/// edits and values to find again wait for the player; `found` has the
+/// addresses of those the AI found this session, by cheat id.
 /// Returns what couldn't be added, one line per cheat.
-pub(crate) fn apply_profile(app: &AppHandle, live: &Live, profile: &Profile) -> Vec<String> {
+pub(crate) fn apply_profile(
+    app: &AppHandle,
+    live: &Live,
+    profile: &Profile,
+    found: &HashMap<String, u64>,
+) -> Vec<String> {
     let modules = match live.session.modules() {
         Ok(m) => m,
         Err(e) => return vec![e],
@@ -853,6 +994,29 @@ pub(crate) fn apply_profile(app: &AppHandle, live: &Live, profile: &Profile) -> 
     };
     let mut problems = Vec::new();
     for cheat in &profile.cheats {
+        if !cheat.in_memory() {
+            if let Err(e) = cheat.validate() {
+                problems.push(format!("{}: {e}", cheat.name));
+                continue;
+            }
+            // A value the AI found this session is used as it is.
+            if let Implementation::FindValue {
+                value_type,
+                encoding,
+                ..
+            } = &cheat.implementation
+                && let Some(&addr) = found.get(&cheat.id)
+                && encoding.still_tagged(&live.session, *value_type, addr)
+                && live.read(addr, value_type.size()).is_some()
+            {
+                match add_found(app, live, cheat, addr) {
+                    Ok(()) => continue,
+                    Err(e) => problems.push(format!("{}: {e}", cheat.name)),
+                }
+            }
+            add_pending(live, format!("{}/{}", profile.id, cheat.id), cheat);
+            continue;
+        }
         let engine_error = if cheat.needs_unity() {
             &unity_error
         } else if cheat.needs_unreal() {
@@ -948,6 +1112,295 @@ pub(crate) fn apply_profile(app: &AppHandle, live: &Live, profile: &Profile) -> 
         }
     }
     problems
+}
+
+// ---------- save edits and values to find again ----------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveEditView {
+    key: String,
+    name: String,
+    description: String,
+    /// Which files it changes: "www/save/file*.rpgsave in the game folder".
+    file: String,
+    changes: Vec<String>,
+    can_undo: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindView {
+    key: String,
+    name: String,
+    description: String,
+    ask: String,
+    value_type: ValueType,
+    /// Results of the scan so far; None before the first.
+    count: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingView {
+    saves: Vec<SaveEditView>,
+    finds: Vec<FindView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindResult {
+    /// The value is in the cheat table now.
+    done: bool,
+    message: String,
+    table: Vec<EntryView>,
+}
+
+#[tauri::command]
+pub fn pending_list(state: State<'_, TrainerState>) -> Res<PendingView> {
+    let live = state.live()?;
+    let p = live.pending.lock().unwrap();
+    Ok(PendingView {
+        saves: p
+            .saves
+            .iter()
+            .map(|s| {
+                let (file, changes) = match &s.cheat.implementation {
+                    Implementation::SaveEdit {
+                        root,
+                        dir,
+                        pattern,
+                        changes,
+                    } => {
+                        let at = if dir.is_empty() {
+                            pattern.clone()
+                        } else {
+                            format!("{dir}/{pattern}")
+                        };
+                        (
+                            format!("{at} in the {}", root.label()),
+                            changes
+                                .iter()
+                                .map(|c| format!("{} = {}", c.path, c.value))
+                                .collect(),
+                        )
+                    }
+                    _ => (String::new(), Vec::new()),
+                };
+                SaveEditView {
+                    key: s.key.clone(),
+                    name: s.cheat.name.clone(),
+                    description: s.cheat.description.clone(),
+                    file,
+                    changes,
+                    can_undo: s.last.is_some(),
+                }
+            })
+            .collect(),
+        finds: p
+            .finds
+            .iter()
+            .filter_map(|f| match &f.cheat.implementation {
+                Implementation::FindValue {
+                    value_type, ask, ..
+                } => Some(FindView {
+                    key: f.key.clone(),
+                    name: f.cheat.name.clone(),
+                    description: f.cheat.description.clone(),
+                    ask: ask.clone(),
+                    value_type: *value_type,
+                    count: f.scan.as_ref().map(Scan::count),
+                }),
+                _ => None,
+            })
+            .collect(),
+    })
+}
+
+fn pending_save(live: &Live, key: &str) -> Res<Cheat> {
+    live.pending
+        .lock()
+        .unwrap()
+        .saves
+        .iter()
+        .find(|s| s.key == key)
+        .map(|s| s.cheat.clone())
+        .ok_or_else(|| "That save edit is no longer loaded.".into())
+}
+
+/// Edit the newest matching save, with a backup.
+#[tauri::command]
+pub async fn save_edit_apply(
+    app: AppHandle,
+    state: State<'_, TrainerState>,
+    key: String,
+) -> Res<String> {
+    let live = state.live()?;
+    let cheat = pending_save(&live, &key)?;
+    let backups = backup_dir(&app, &live)?;
+    let places = live.places();
+    let done = blocking(move || cheat.apply_save_edit(&places, &backups)).await?;
+    if let Some(s) = live
+        .pending
+        .lock()
+        .unwrap()
+        .saves
+        .iter_mut()
+        .find(|s| s.key == key)
+    {
+        s.last = Some(done.file.clone());
+    }
+    let name = done
+        .file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(format!(
+        "Changed {name}: {}. Load this save in the game to see it. A backup was kept.",
+        done.changed.join(", ")
+    ))
+}
+
+/// Put back the save as it was before the last apply.
+#[tauri::command]
+pub async fn save_edit_undo(
+    app: AppHandle,
+    state: State<'_, TrainerState>,
+    key: String,
+) -> Res<String> {
+    let live = state.live()?;
+    let file = live
+        .pending
+        .lock()
+        .unwrap()
+        .saves
+        .iter()
+        .find(|s| s.key == key)
+        .and_then(|s| s.last.clone())
+        .ok_or("This edit hasn't been applied yet.")?;
+    let backups = backup_dir(&app, &live)?;
+    let f = file.clone();
+    blocking(move || {
+        let backup =
+            locate::latest_backup(&f, &backups).ok_or("There is no backup to put back.")?;
+        let bytes = std::fs::read(&backup).map_err(|e| format!("Can't read the backup: {e}"))?;
+        locate::write_with_backup(&f, &bytes, &backups)?;
+        let _ = std::fs::remove_file(&backup);
+        Ok(())
+    })
+    .await?;
+    if let Some(s) = live
+        .pending
+        .lock()
+        .unwrap()
+        .saves
+        .iter_mut()
+        .find(|s| s.key == key)
+    {
+        s.last = None;
+    }
+    Ok(format!(
+        "Put back {} as it was. Load it again in the game.",
+        file.display()
+    ))
+}
+
+/// Scan for a value the player reads in the game: the first value starts
+/// a scan, later ones narrow it. With one place left, the value goes into
+/// the cheat table.
+#[tauri::command]
+pub async fn find_value_scan(
+    app: AppHandle,
+    state: State<'_, TrainerState>,
+    key: String,
+    value: String,
+) -> Res<FindResult> {
+    let live = state.live()?;
+    let (cheat, scan) = {
+        let mut p = live.pending.lock().unwrap();
+        let f = p
+            .finds
+            .iter_mut()
+            .find(|f| f.key == key)
+            .ok_or("That value is no longer waiting to be found.")?;
+        (f.cheat.clone(), f.scan.take())
+    };
+    let Implementation::FindValue {
+        value_type,
+        encoding,
+        ..
+    } = &cheat.implementation
+    else {
+        return Err("Not a value to find.".into());
+    };
+    let options = ScanOptions {
+        encoding: *encoding,
+        ..ScanOptions::new(*value_type)
+    };
+    let condition = Condition::Exact {
+        value: value.trim().to_string(),
+    };
+    let l = Arc::clone(&live);
+    let scan = blocking(move || match scan {
+        Some(mut s) => s.next(&l.session, &condition).map(|_| s),
+        None => Scan::first(&l.session, options, &condition),
+    })
+    .await?;
+    let count = scan.count();
+    let hit = scan.hits(0, 1).first().map(|h| h.addr);
+    let mut result = FindResult {
+        done: false,
+        message: String::new(),
+        table: Vec::new(),
+    };
+    match (count, hit) {
+        (0, _) => {
+            return Err(format!(
+                "Nothing holds {} now. Check the number in the game and start again.",
+                value.trim()
+            ));
+        }
+        (1, Some(addr)) => {
+            add_found(&app, &live, &cheat, addr)?;
+            live.pending.lock().unwrap().finds.retain(|f| f.key != key);
+            result.done = true;
+            result.message = format!("Found “{}”. It is in the cheat table now.", cheat.name);
+        }
+        (n, _) => {
+            result.message = format!(
+                "{n} places hold {}. Change it in the game (spend or earn some), then enter the new number.",
+                value.trim()
+            );
+            if let Some(f) = live
+                .pending
+                .lock()
+                .unwrap()
+                .finds
+                .iter_mut()
+                .find(|f| f.key == key)
+            {
+                f.scan = Some(scan);
+            }
+        }
+    }
+    result.table = live.table_view();
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn find_value_reset(state: State<'_, TrainerState>, key: String) -> Res<()> {
+    let live = state.live()?;
+    if let Some(f) = live
+        .pending
+        .lock()
+        .unwrap()
+        .finds
+        .iter_mut()
+        .find(|f| f.key == key)
+    {
+        f.scan = None;
+    }
+    Ok(())
 }
 
 /// Global hotkey pressed: toggle the matching entry.

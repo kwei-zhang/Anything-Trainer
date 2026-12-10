@@ -21,6 +21,7 @@ import type { PageProps } from "../App";
 import { Icon, type IconName } from "../icons";
 import { agentStore } from "../agentStore";
 import { AiBuilder, SavedTrainers } from "./AiBuilder";
+import { WaitingCheats } from "./WaitingCheats";
 
 const VERDICT: Record<string, { tone: string; icon: IconName; name: string }> = {
   allowed: { tone: "allowed", icon: "allowed", name: "Allowed" },
@@ -444,10 +445,12 @@ function Attached({
   }, [refresh]);
 
   const [savedTick, setSavedTick] = useState(0);
+  const [pendingTick, setPendingTick] = useState(0);
   /** Put a saved trainer's cheats in the table. */
   const applyTrainer = useCallback(async (id: string) => {
     const result = await profiles.apply(id);
     setTable(result.table);
+    setPendingTick((t) => t + 1);
     setError(result.problems.length ? `Some cheats couldn't be added. ${result.problems.join(" ")}` : null);
   }, []);
   const cheatSaved = useCallback(
@@ -489,6 +492,7 @@ function Attached({
 
       <AiBuilder game={session.game} navigate={navigate} onCheatSaved={cheatSaved} />
       <CheatTable table={table} edit={edit} error={error} />
+      <WaitingCheats refresh={pendingTick} onTable={setTable} />
       <SavedTrainers onApply={applyTrainer} refresh={savedTick} />
       <Scanner
         scan={scan}

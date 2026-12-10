@@ -531,6 +531,46 @@ export const agent = {
   state: () => call<AgentView | null>("agent_state", {}, () => aiMock.agentView),
 };
 
+/** A saved edit of the game's save file, applied when the player asks. */
+export interface SaveEditView {
+  key: string;
+  name: string;
+  description: string;
+  file: string;
+  changes: string[];
+  canUndo: boolean;
+}
+
+/** A saved value that moves between sessions: the player helps find it. */
+export interface FindView {
+  key: string;
+  name: string;
+  description: string;
+  ask: string;
+  valueType: ValueType;
+  count: number | null;
+}
+
+export interface PendingView {
+  saves: SaveEditView[];
+  finds: FindView[];
+}
+
+export interface FindResult {
+  done: boolean;
+  message: string;
+  table: EntryView[];
+}
+
+export const pending = {
+  list: () => call<PendingView>("pending_list", {}, () => pendingMock.view()),
+  applySave: (key: string) => call<string>("save_edit_apply", { key }, () => pendingMock.apply(key)),
+  undoSave: (key: string) => call<string>("save_edit_undo", { key }, () => pendingMock.undo(key)),
+  find: (key: string, value: string) =>
+    call<FindResult>("find_value_scan", { key, value }, () => pendingMock.find(key, value)),
+  resetFind: (key: string) => call<void>("find_value_reset", { key }, () => pendingMock.reset(key)),
+};
+
 export const profiles = {
   list: () => call<SavedTrainer[]>("profiles_list", {}, () => aiMock.profiles()),
   apply: (id: string) => call<ApplyView>("profile_apply", { id }, () => aiMock.apply(id)),
@@ -970,6 +1010,64 @@ const aiMock = (() => {
     removeProfile(id: string) {
       const i = saved.findIndex((t) => t.id === id);
       if (i >= 0) saved.splice(i, 1);
+    },
+  };
+})();
+
+// ---------- Browser-preview save edits and values to find ----------
+
+const pendingMock = (() => {
+  const saves: SaveEditView[] = [
+    {
+      key: "demo/1",
+      name: "99999 Gold",
+      description: "Sets the party's gold in your newest save.",
+      file: "www/save/file*.rpgsave in the game folder",
+      changes: ["party._gold = 99999"],
+      canUndo: false,
+    },
+  ];
+  const finds: FindView[] = [
+    {
+      key: "demo/2",
+      name: "Infinite Mana",
+      description: "Holds mana at 999.",
+      ask: "your mana",
+      valueType: "f64",
+      count: null,
+    },
+  ];
+  return {
+    view: (): PendingView => ({ saves: saves.map((s) => ({ ...s })), finds: finds.map((f) => ({ ...f })) }),
+    apply(key: string) {
+      const s = saves.find((x) => x.key === key);
+      if (!s) throw "That save edit is no longer loaded.";
+      s.canUndo = true;
+      return "Changed file1.rpgsave: party._gold: 450 → 99999. Load this save in the game to see it. A backup was kept.";
+    },
+    undo(key: string) {
+      const s = saves.find((x) => x.key === key);
+      if (s) s.canUndo = false;
+      return "Put back file1.rpgsave as it was. Load it again in the game.";
+    },
+    find(key: string, value: string): FindResult {
+      const f = finds.find((x) => x.key === key);
+      if (!f) throw "That value is no longer waiting to be found.";
+      if (f.count === null) {
+        f.count = 3;
+        return {
+          done: false,
+          message: `3 places hold ${value}. Change it in the game (spend or earn some), then enter the new number.`,
+          table: mock.tableView(),
+        };
+      }
+      finds.splice(finds.indexOf(f), 1);
+      mock.add(f.name, "0x1E4A2C48", "value", f.valueType, null);
+      return { done: true, message: `Found “${f.name}”. It is in the cheat table now.`, table: mock.tableView() };
+    },
+    reset(key: string) {
+      const f = finds.find((x) => x.key === key);
+      if (f) f.count = null;
     },
   };
 })();
