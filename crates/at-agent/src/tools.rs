@@ -6,12 +6,16 @@
 //! a cheat is only saved after the player confirms it worked.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod saves;
 mod unity;
 mod unreal;
+
+pub use saves::SaveAccess;
 
 use at_core::code::{self, MAX_SIGNATURE};
 use at_core::memory::{MemorySource, Module, describe_address};
@@ -66,6 +70,11 @@ pub trait GameAccess: Send + Sync + 'static {
     ) -> Result<Vec<Writer>, String>;
     /// Calls into the game, for the Unity tools. None where that isn't possible.
     fn executor(&self) -> Option<&dyn Executor> {
+        None
+    }
+    /// The game's save folders and where backups go. None where save
+    /// files can't be reached.
+    fn saves(&self) -> Option<SaveAccess> {
         None
     }
 }
@@ -149,6 +158,14 @@ pub struct Tools {
     unreal_layout: Arc<Mutex<Option<Layout>>>,
     /// The Unreal game's classes, without and with the engine's.
     unreal_index: Arc<Mutex<HashMap<bool, Arc<Index>>>>,
+    /// Files from the last find_saves, numbered from 1.
+    save_list: Mutex<Vec<PathBuf>>,
+    /// Save files as last read, for save_changes.
+    save_snapshots: Mutex<HashMap<PathBuf, Vec<u8>>>,
+    /// The player allowed save edits this session.
+    save_consent: AtomicBool,
+    /// Where find-again values saved this session are now, by cheat id.
+    found_values: Mutex<HashMap<String, u64>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -247,10 +264,11 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static
         .map_err(|e| format!("The task stopped unexpectedly: {e}"))?
 }
 
-/// The tools offered for a game; Unity and Unreal games get their
-/// engine's tools too.
+/// The tools offered for a game: the scan route and save files for every
+/// game, and Unity and Unreal games get their engine's tools too.
 pub fn specs_for(game: &GameInfo) -> Vec<ToolSpec> {
     let mut out = specs();
+    out.extend(saves::specs());
     if game.engine.starts_with("Unity") {
         out.extend(unity::specs());
     } else if game.engine.starts_with("Unreal") {
@@ -274,6 +292,7 @@ pub fn specs() -> Vec<ToolSpec> {
             schema: json!({"type": "object", "properties": {
                 "value_type": vt,
                 "kind": {"type": "string", "enum": ["exact", "between", "unknown"]},
+                "encoding": {"type": "string", "enum": ["plain", "godot_variant", "gamemaker_real"], "description": "How the engine keeps numbers. godot_variant (Godot; i64 or f64) and gamemaker_real (GameMaker; f64) only match values with the engine's number tag, so far fewer results. Default plain."},
                 "value": {"type": "string", "description": "For exact."},
                 "min": {"type": "string", "description": "For between."},
                 "max": {"type": "string", "description": "For between."}
@@ -404,7 +423,17 @@ impl Tools {
             unity_index: Arc::new(Mutex::new(None)),
             unreal_layout: Arc::new(Mutex::new(None)),
             unreal_index: Arc::new(Mutex::new(HashMap::new())),
+            save_list: Mutex::new(Vec::new()),
+            save_snapshots: Mutex::new(HashMap::new()),
+            save_consent: AtomicBool::new(false),
+            found_values: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Where values of find-again cheats saved this session are, by cheat
+    /// id: the trainer can hold them without asking the player.
+    pub fn found_values(&self) -> HashMap<String, u64> {
+        self.found_values.lock().unwrap().clone()
     }
 
     pub fn profile(&self) -> Profile {
@@ -454,6 +483,7 @@ impl Tools {
             "save_cheat" => format!("Saving “{}”", s("name")),
             other => unity::describe(other, input)
                 .or_else(|| unreal::describe(other, input))
+                .or_else(|| saves::describe(other, input))
                 .unwrap_or_else(|| format!("Running {other}")),
         }
     }
@@ -484,7 +514,10 @@ impl Tools {
                 Some(r) => r,
                 None => match self.unreal_tool(other, input).await {
                     Some(r) => r,
-                    None => Err(format!("There is no tool called {other}.")),
+                    None => match self.saves_tool(other, input).await {
+                        Some(r) => r,
+                        None => Err(format!("There is no tool called {other}.")),
+                    },
                 },
             },
         };
@@ -564,8 +597,12 @@ impl Tools {
         let what = describe_condition(&cond);
         let (count, snapshot, ty) = if first {
             let ty = value_type(input)?;
+            let options = ScanOptions {
+                encoding: saves::encoding(input)?,
+                ..ScanOptions::new(ty)
+            };
             blocking(move || {
-                let scan = Scan::first(game.memory(), ScanOptions::new(ty), &cond)?;
+                let scan = Scan::first(game.memory(), options, &cond)?;
                 let out = (scan.count(), scan.is_snapshot(), ty);
                 *slot.lock().unwrap() = Some(scan);
                 Ok(out)

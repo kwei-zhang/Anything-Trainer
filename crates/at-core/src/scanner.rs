@@ -44,10 +44,92 @@ pub enum Condition {
     },
 }
 
+/// How a script engine keeps numbers in memory. A value is a match only
+/// when the engine's type tag next to it says it is a number, which cuts
+/// results down a lot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Encoding {
+    /// Just the value.
+    #[default]
+    Plain,
+    /// Godot 3 and 4 `Variant`: a 4-byte type (2 int, 3 float), 4 bytes
+    /// of padding, then a 64-bit int or double.
+    GodotVariant,
+    /// GameMaker `RValue`: a double, 4 bytes of flags, then a 4-byte kind
+    /// that is 0 for numbers.
+    GameMakerReal,
+}
+
+impl Encoding {
+    pub fn label(self) -> &'static str {
+        match self {
+            Encoding::Plain => "plain",
+            Encoding::GodotVariant => "Godot Variant",
+            Encoding::GameMakerReal => "GameMaker number",
+        }
+    }
+
+    /// The value types this encoding holds.
+    pub fn check_type(self, ty: ValueType) -> Result<(), String> {
+        match self {
+            Encoding::Plain => Ok(()),
+            Encoding::GodotVariant if matches!(ty, ValueType::I64 | ValueType::F64) => Ok(()),
+            Encoding::GodotVariant => Err(
+                "Godot keeps numbers as 64-bit: use i64 for whole numbers and f64 for decimals."
+                    .into(),
+            ),
+            Encoding::GameMakerReal if ty == ValueType::F64 => Ok(()),
+            Encoding::GameMakerReal => {
+                Err("GameMaker keeps numbers as doubles: use the f64 type.".into())
+            }
+        }
+    }
+
+    /// Whether the engine's tag around `buf[off..]` marks a number of
+    /// type `ty`.
+    #[inline]
+    pub fn tagged(self, ty: ValueType, buf: &[u8], off: usize) -> bool {
+        let u32_at = |o: usize| {
+            buf.get(o..o + 4)
+                .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        };
+        match self {
+            Encoding::Plain => true,
+            Encoding::GodotVariant => {
+                let want = if ty.is_float() { 3 } else { 2 };
+                off >= 8 && u32_at(off - 8) == Some(want)
+            }
+            Encoding::GameMakerReal => u32_at(off + 12).is_some_and(|k| k & 0x00FF_FFFF == 0),
+        }
+    }
+
+    /// Where to read the tag of the value at `addr`, and how many bytes.
+    pub fn tag_span(self, addr: u64) -> Option<(u64, usize)> {
+        match self {
+            Encoding::Plain => None,
+            Encoding::GodotVariant => Some((addr.checked_sub(8)?, 16)),
+            Encoding::GameMakerReal => Some((addr, 16)),
+        }
+    }
+
+    /// Whether the value at `addr` still carries the engine's number tag.
+    pub fn still_tagged(self, mem: &dyn MemorySource, ty: ValueType, addr: u64) -> bool {
+        let Some((at, len)) = self.tag_span(addr) else {
+            return true;
+        };
+        let mut buf = vec![0u8; len];
+        mem.read(at, &mut buf).is_ok() && self.tagged(ty, &buf, (addr - at) as usize)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanOptions {
     pub value_type: ValueType,
+    /// How the engine keeps the value. Default plain.
+    #[serde(default)]
+    pub encoding: Encoding,
     /// Byte alignment of candidate addresses. Defaults to the type's.
     #[serde(default)]
     pub alignment: Option<usize>,
@@ -64,6 +146,7 @@ impl ScanOptions {
     pub fn new(value_type: ValueType) -> Self {
         ScanOptions {
             value_type,
+            encoding: Encoding::Plain,
             alignment: None,
             writable_only: true,
         }
@@ -229,6 +312,8 @@ impl Scan {
         let ty = options.value_type;
         let size = ty.size();
         let align = options.align();
+        let enc = options.encoding;
+        enc.check_type(ty)?;
         let matcher = Matcher::compile(ty, condition)?;
         if matcher.is_some_and(Matcher::needs_previous) {
             return Err(
@@ -286,14 +371,14 @@ impl Scan {
                 };
                 if let Some(needle) = &needle {
                     for off in memchr::memmem::find_iter(&buf, needle) {
-                        if off % align == 0 {
+                        if off % align == 0 && enc.tagged(ty, &buf, off) {
                             take(off);
                         }
                     }
                 } else {
                     let mut off = 0;
                     while off + size <= buf.len() {
-                        if matcher.matches(ty, &buf[off..], None) {
+                        if matcher.matches(ty, &buf[off..], None) && enc.tagged(ty, &buf, off) {
                             take(off);
                         }
                         off += align;
@@ -319,6 +404,7 @@ impl Scan {
         let ty = self.options.value_type;
         let size = ty.size();
         let align = self.options.align();
+        let enc = self.options.encoding;
         let matcher = Matcher::compile(ty, condition)?.ok_or(
             "“Unknown initial value” works only as the first scan. Start a new scan to use it.",
         )?;
@@ -340,7 +426,9 @@ impl Scan {
                         let mut values = Vec::new();
                         let mut off = 0;
                         while off + size <= cur.len() {
-                            if matcher.matches(ty, &cur[off..], Some(&old[off..])) {
+                            if matcher.matches(ty, &cur[off..], Some(&old[off..]))
+                                && enc.tagged(ty, &cur, off)
+                            {
                                 addrs.push(base + off as u64);
                                 values.extend_from_slice(&cur[off..off + size]);
                             }
@@ -542,6 +630,65 @@ mod tests {
         )
         .unwrap();
         assert_eq!(scan.hits(0, 1)[0].addr, HEAP + 0x80);
+    }
+
+    #[test]
+    fn engine_tags_narrow_results() {
+        let mem = FakeMemory::new();
+        let mut heap = vec![0u8; 0x1000];
+        // Godot: a tagged int 500, an untagged 500, a tagged float 2.5.
+        heap[0x100..0x104].copy_from_slice(&2u32.to_le_bytes());
+        heap[0x108..0x110].copy_from_slice(&500i64.to_le_bytes());
+        heap[0x200..0x208].copy_from_slice(&500i64.to_le_bytes());
+        heap[0x300..0x304].copy_from_slice(&3u32.to_le_bytes());
+        heap[0x308..0x310].copy_from_slice(&2.5f64.to_le_bytes());
+        // GameMaker: 2.5 with kind 0 (a number) and 2.5 with kind 1.
+        heap[0x400..0x408].copy_from_slice(&2.5f64.to_le_bytes());
+        heap[0x500..0x508].copy_from_slice(&2.5f64.to_le_bytes());
+        heap[0x50C..0x510].copy_from_slice(&1u32.to_le_bytes());
+        mem.add_region(HEAP, heap, true, false);
+
+        let opts = |ty, encoding| ScanOptions {
+            encoding,
+            ..ScanOptions::new(ty)
+        };
+        let plain =
+            Scan::first(&mem, opts(ValueType::I64, Encoding::Plain), &exact("500")).unwrap();
+        assert_eq!(plain.count(), 2);
+        let godot = Scan::first(
+            &mem,
+            opts(ValueType::I64, Encoding::GodotVariant),
+            &exact("500"),
+        )
+        .unwrap();
+        assert_eq!(godot.hits(0, 9)[0].addr, HEAP + 0x108);
+        assert_eq!(godot.count(), 1);
+        let godot = Scan::first(
+            &mem,
+            opts(ValueType::F64, Encoding::GodotVariant),
+            &exact("2.5"),
+        )
+        .unwrap();
+        assert_eq!(godot.hits(0, 9)[0].addr, HEAP + 0x308);
+        assert!(Encoding::GodotVariant.still_tagged(&mem, ValueType::F64, HEAP + 0x308));
+        assert!(!Encoding::GodotVariant.still_tagged(&mem, ValueType::F64, HEAP + 0x400));
+
+        let gm = Scan::first(
+            &mem,
+            opts(ValueType::F64, Encoding::GameMakerReal),
+            &exact("2.5"),
+        )
+        .unwrap();
+        let addrs: Vec<u64> = gm.hits(0, 9).iter().map(|h| h.addr).collect();
+        assert!(addrs.contains(&(HEAP + 0x400)) && !addrs.contains(&(HEAP + 0x500)));
+
+        let err = Scan::first(
+            &mem,
+            opts(ValueType::I32, Encoding::GodotVariant),
+            &exact("1"),
+        )
+        .unwrap_err();
+        assert!(err.contains("i64"), "{err}");
     }
 
     #[test]

@@ -19,7 +19,8 @@ Engine: {engine}
 Build the cheats the player asks for and save each working one to the game's trainer. \
 Saved cheats keep working after the game restarts: code patches are found again by a byte signature (save_cheat), \
 in Unity games fields and methods are found again by name (save_unity_field, save_unity_method), \
-and in Unreal games properties are (save_ue_field).
+in Unreal games properties are (save_ue_field), \
+and in any game save-file edits (save_save_edit) and values the player helps find again each session (save_find_value) can be saved.
 
 {route}# The scan route
 1. Find the value. Ask the player what it is now (or read it from their request), then scan_start with kind \"exact\" \
@@ -61,12 +62,13 @@ if the player asks, say Anything Trainer doesn't do that.
         arch = game.arch,
         engine = game.engine,
         notes = engine_notes(&game.engine),
-        route = if game.engine.starts_with("Unity") {
-            format!("{UNITY_ROUTE}\n\n")
-        } else if game.engine.starts_with("Unreal") {
-            format!("{UNREAL_ROUTE}\n\n")
-        } else {
-            String::new()
+        route = match kind_of(&game.engine) {
+            EngineKind::UnityMono | EngineKind::UnityIl2cpp | EngineKind::Unity => {
+                format!("{UNITY_ROUTE}\n\n")
+            }
+            EngineKind::Unreal => format!("{UNREAL_ROUTE}\n\n"),
+            EngineKind::Native => String::new(),
+            _ => format!("{SCRIPT_ROUTE}\n\n"),
         },
     )
 }
@@ -93,15 +95,19 @@ const ALL_ENGINES: [EngineKind; 11] = [
     EngineKind::Native,
 ];
 
-/// How the engine named by `label` (an [`EngineKind`] label, possibly
-/// followed by a version) stores values, and what that means for the hunt.
-pub fn engine_notes(label: &str) -> &'static str {
-    let kind = ALL_ENGINES
+/// The engine named by `label`, possibly followed by a version.
+fn kind_of(label: &str) -> EngineKind {
+    ALL_ENGINES
         .into_iter()
         .filter(|k| label.starts_with(k.label()))
         .max_by_key(|k| k.label().len())
-        .unwrap_or(EngineKind::Native);
-    match kind {
+        .unwrap_or(EngineKind::Native)
+}
+
+/// How the engine named by `label` (an [`EngineKind`] label, possibly
+/// followed by a version) stores values, and what that means for the hunt.
+pub fn engine_notes(label: &str) -> &'static str {
+    match kind_of(label) {
         EngineKind::UnityIl2cpp => UNITY_COMMON_IL2CPP,
         EngineKind::UnityMono | EngineKind::Unity => UNITY_COMMON_MONO,
         EngineKind::Unreal => UNREAL,
@@ -146,6 +152,20 @@ Gameplay Ability System attributes are structs with BaseValue and CurrentValue: 
 Blueprint struct members are shown without their _N_GUID suffix and work the same. \
 If the Unreal tools fail (encrypted names or objects, an unsupported version), use the scan route below.";
 
+const SCRIPT_ROUTE: &str = "# The script-engine route (Mode 2)
+Script engines move values around and run every script through shared interpreter code, so code patches don't make cheats here. Two kinds of saved cheats work:
+A. Save edits, best for gold, items, stats and unlocks:
+1. find_saves, then read_save on the newest file with a query (\"gold\") to see its values and their paths.
+2. If no name is clear, ask the player (ask_user) to change the value in game and save to the same slot, then save_changes lists what changed.
+3. Ask the player to go to the title screen or main menu, so the game doesn't save over the file, then edit_save. Ask them to load the save and check. \
+restore_save undoes an edit.
+4. save_save_edit with the same changes. The player applies it from the Trainer page to their newest save whenever they like.
+B. Values to hold while playing (health, mana, ammo):
+1. Scan as below, with the encoding the engine notes give; narrow with scan_next and confirm with write_value.
+2. save_find_value with the value type, encoding, what the player reads on screen (ask), the value to hold, and the address you found. \
+In later sessions the trainer asks the player for the number and finds it again.
+Never patch interpreter code: find_writers results in the engine's DLL or in JIT code run every script.";
+
 const UNITY_COMMON_IL2CPP: &str = "Unity (IL2CPP), C# compiled to native code in GameAssembly.dll.
 - Values are C# fields: int (i32) for gold, ammo and counts; float (f32) for health, stamina and timers; sometimes long (i64) or double (f64) for big currencies.
 - Objects don't move while a scene is loaded, but are recreated on scene or level changes, so confirm the address again after loading.
@@ -170,41 +190,48 @@ the HUD shows CurrentValue. Both scan the same; the right one is the one whose w
 - Values found with the Unreal tools are saved with save_ue_field, which finds them again by name after updates and level loads.";
 
 const GODOT: &str = "Godot, scripts in GDScript run by Godot's interpreter.
-- GDScript numbers are 64-bit: whole numbers are i64 and decimals are f64. Scan i64 and f64 first, not i32/f32. (Games written in C# use i32/f32 instead.)
-- find_writers on a GDScript value returns the interpreter's generic code that runs every script, not game-specific code. \
-Never patch it: that breaks the whole game. For these games, confirm the address and tell the player that value cheats for script-driven \
-games can't be saved yet. Native engine code (physics, built-in nodes) can still be patched normally.";
+- GDScript numbers are 64-bit Variants: scan with encoding godot_variant, i64 for whole numbers and f64 for decimals; it only matches \
+numbers Godot tagged as such, so far fewer results. (Games written in C# use i32/f32 with encoding plain.)
+- find_writers on a GDScript value returns the interpreter's generic code that runs every script. Never patch it: that breaks the whole game. \
+Save held values with save_find_value instead.
+- Saves are in %APPDATA%\\Godot\\app_userdata\\<project> (or %APPDATA%\\<name> with a custom folder): store_var files, JSON and ConfigFile .cfg \
+are readable. Encrypted saves (starting with GDEC) aren't; use memory there.";
 
 const GAMEMAKER: &str = "GameMaker.
-- Every GML number is a double (f64): scan f64 first, even for whole numbers like gold or lives. Some newer games use i64 for large counters.
+- Every GML number is a double: scan f64 with encoding gamemaker_real, even for whole numbers like gold or lives; it only matches GameMaker \
+numbers, so far fewer results. Some newer games use i64 for large counters (encoding plain).
 - Writers are GameMaker's generic variable code, shared by every object in the game. Never patch them: that breaks the game. \
-Confirm the address, then tell the player that value cheats for GameMaker games can't be saved yet.";
+Save held values with save_find_value.
+- Saves are usually in %LOCALAPPDATA%\\<game>: .ini files, or .sav/.dat that are often JSON or base64 JSON.";
 
 const RPGMAKER_MV: &str = "RPG Maker MV / MZ, JavaScript running in NW.js (V8).
 - Numbers are JavaScript numbers. Players usually find gold, HP and stats as double (f64): scan f64 first. \
 If that fails, try i32 of twice the value (V8 stores small integers shifted left by one), then i32 of the value itself.
 - V8's garbage collector moves objects, so an address can change while playing; scan again if a confirmed address stops working.
-- Writers are V8's JIT code outside any module and shared by all scripts, so code patches can't be saved. \
-Confirm the address, then tell the player that cheats for RPG Maker MV/MZ can't be saved yet.";
+- Writers are V8's JIT code shared by all scripts: never patch them.
+- Prefer save edits: saves are www/save/file*.rpgsave (MV) or save/file*.rmmzsave (MZ) in the game folder. \
+Gold is party._gold, items party._items.<id> (weapons _weapons, armor _armors), actors actors._data[n] (_hp, _mp, _level, _exp.<class>, _paramPlus[0-7]), \
+game switches switches._data[n] and variables variables._data[n]. Values to hold can use save_find_value with f64.";
 
 const RPGMAKER_RGSS: &str = "RPG Maker XP / VX / VX Ace, Ruby scripts (RGSS).
 - Ruby stores whole numbers tagged: a value n is kept as 2n+1. To find gold 500, scan i32 for 1001; after it changes to 350, scan_next exact 701. \
 Writing works the same way: write 2n+1.
 - Decimals are separate Ruby objects and are hard to find; prefer whole-number values.
-- Writers are the Ruby interpreter's generic code in the RGSS DLL, shared by every script. Never patch them. \
-Confirm the address, then tell the player that cheats for RGSS games can't be saved yet.";
+- Writers are the Ruby interpreter's generic code in the RGSS DLL, shared by every script. Never patch them.
+- Saved cheats are save edits: Save01.rvdata2 (VX Ace), Save1.rvdata (VX) or Save1.rxdata (XP) in the game folder. read_save shows each Ruby dump \
+as [n] and the real numbers (not 2n+1), like [7].@gold in XP or [1].party.@gold in VX Ace. save_find_value can't hold Ruby's tagged numbers.";
 
 const RENPY: &str = "Ren'Py, Python scripts.
 - Python numbers are immutable objects: changing gold creates a new object somewhere else, so scan_next rarely keeps the right address, \
 and small numbers (-5 to 256) are shared by the whole game, so writing to one changes every use of that number and can crash the game.
-- Don't write to small values. Tell the player memory cheats don't work well for Ren'Py games; Ren'Py's own developer console \
-(Shift+O, when the game allows it) is the reliable way to change variables.";
+- Don't write to memory. Use save edits: saves are *.save files in the game's game/saves folder and %APPDATA%\\RenPy\\<game>. \
+read_save lists the game's variables as store.<name>. Newer Ren'Py asks whether to trust an edited save when it loads: the player chooses yes.";
 
 const DOTNET: &str = "XNA / FNA / MonoGame, C# on the .NET runtime.
 - Values are C# fields: int (i32) for counts and money, float (f32) for health and positions, sometimes long (i64) or double (f64).
 - The .NET garbage collector moves objects, so a confirmed address can change during play; scan again if it stops working.
-- The game's code is JIT-compiled outside any module, so make_signature can't sign its writers and code patches can't be saved yet. \
-Test what you can this session and tell the player plainly that saved cheats for this game need support that is coming later.";
+- The game's code is JIT-compiled outside any module, so make_signature can't sign its writers and code patches can't be saved. \
+Save held values with save_find_value (encoding plain), or edit saves: often XML, JSON or binary in Documents or AppData.";
 
 const NATIVE: &str = "Custom engine, native code.
 - Usually int32 (i32) for money, ammo and counts and float (f32) for health and bars; older games may use i16 or u8; some use double (f64).
@@ -238,8 +265,14 @@ mod tests {
         assert!(!unreal.contains("# The Unity route"));
         assert!(engine_notes("Unreal Engine").contains("save_ue_field"));
         assert!(engine_notes("RPG Maker XP / VX / VX Ace").contains("2n+1"));
-        assert!(engine_notes("GameMaker").contains("double (f64)"));
+        assert!(engine_notes("GameMaker").contains("gamemaker_real"));
         assert!(engine_notes("Unknown").contains("Custom engine"));
+        unity.engine = "GameMaker".into();
+        assert!(system(&unity).contains("# The script-engine route"));
+        unity.engine = "Native".into();
+        assert!(!system(&unity).contains("# The script-engine route"));
+        assert!(engine_notes("Godot 4.2").contains("godot_variant"));
+        assert!(!system(&unity).contains("can't be saved yet"));
     }
 
     #[test]
