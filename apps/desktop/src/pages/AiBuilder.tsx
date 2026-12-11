@@ -18,6 +18,21 @@ function Rich({ text }: { text: string }) {
   );
 }
 
+/**
+ * Only the key steps: the player's messages, what the AI says to them, its
+ * questions and the outcome. Tool calls, and the AI's narration between
+ * them, go to the debug log instead.
+ */
+function keySteps(items: Item[]): { item: Item; key: number }[] {
+  return items
+    .map((item, key) => ({ item, key }))
+    .filter(({ item, key }) => {
+      if (item.kind === "tool") return false;
+      if (item.kind === "text") return items[key + 1]?.kind !== "tool";
+      return true;
+    });
+}
+
 function tokens(n: number) {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 }
@@ -181,13 +196,13 @@ export function AiBuilder({
       </h2>
       <div className="group">
         <div className="transcript" ref={scroller} aria-live="polite">
-          {state.items.map((item, i) => (
-            <TranscriptItem key={i} item={item} />
+          {keySteps(state.items).map(({ item, key }) => (
+            <TranscriptItem key={key} item={item} />
           ))}
           {state.busy && !state.items.some((i) => i.kind === "ask" && !i.answer && !i.closed) && (
             <div className="tool-line">
               <span className="spinner" aria-hidden="true" />
-              <span className="row-detail">Working…</span>
+              <span className="row-detail">{working(state.items)}</span>
             </div>
           )}
         </div>
@@ -217,6 +232,13 @@ export function AiBuilder({
           ` · ${tokens(state.usage.inputTokens)} tokens in${
             state.usage.cachedTokens ? ` (${tokens(state.usage.cachedTokens)} cached)` : ""
           }, ${tokens(state.usage.outputTokens)} out`}
+        {state.view?.logPath && (
+          <>
+            <br />
+            <span title="Every step the AI took, for debugging">Full log: </span>
+            <span className="mono">{state.view.logPath}</span>
+          </>
+        )}
       </p>
       {error && (
         <p className="error" role="alert">
@@ -225,6 +247,15 @@ export function AiBuilder({
       )}
     </>
   );
+}
+
+/** What the AI is doing right now, in one line. */
+function working(items: Item[]): string {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind === "tool" && item.state === "running") return `${item.summary}…`;
+  }
+  return "Working…";
 }
 
 function TranscriptItem({ item }: { item: Item }) {

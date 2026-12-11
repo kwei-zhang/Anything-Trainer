@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter as _, Manager, State};
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 
+use crate::buildlog::BuildLog;
 use crate::trainer::{EntryView, Live, TrainerState};
 
 type Res<T> = Result<T, String>;
@@ -424,6 +425,7 @@ struct Port {
     app: AppHandle,
     next: AtomicU32,
     pending: Mutex<HashMap<u32, oneshot::Sender<Reply>>>,
+    log: Option<Arc<BuildLog>>,
 }
 
 impl Port {
@@ -454,6 +456,9 @@ impl UserPort for Port {
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, tx);
+        if let Some(log) = &self.log {
+            log.write(serde_json::json!({ "type": "ask", "id": id, "ask": &ask }));
+        }
         let _ = self.app.emit("agent-ask", AskEvent { id, ask });
         Box::pin(async move {
             let _withdraw = Withdraw { port: self, id };
@@ -469,9 +474,16 @@ struct Run {
     cancel: Arc<Cancel>,
     port: Arc<Port>,
     view: AgentView,
+    log: Option<Arc<BuildLog>>,
 }
 
 impl Run {
+    fn log(&self, entry: serde_json::Value) {
+        if let Some(log) = &self.log {
+            log.write(entry);
+        }
+    }
+
     fn stop(&self) {
         self.cancel.cancel();
         self.port.cancel_all();
@@ -499,12 +511,15 @@ pub struct AgentView {
     /// The saved trainer new cheats go into.
     profile_id: String,
     cheats: usize,
+    /// The full debug log of this run, if it could be written.
+    log_path: Option<String>,
 }
 
 /// The game ended or was detached: stop the AI and forget its session.
 pub(crate) fn session_ended(app: &AppHandle) {
     let run = app.state::<AiState>().run.lock().unwrap().take();
     if let Some(run) = run {
+        run.log(serde_json::json!({ "type": "gameDetached" }));
         run.stop();
     }
 }
@@ -553,21 +568,48 @@ pub fn agent_start(
                 Some(format!("{}/{}", kind.key_name(), config.model)),
             )
         });
+    let info = game_info(&live);
+    let log = app
+        .path()
+        .app_log_dir()
+        .ok()
+        .and_then(|dir| BuildLog::create(&dir.join("ai-builder"), &info.name))
+        .map(Arc::new);
     let view = AgentView {
         provider: kind.label(),
         model: config.model.clone(),
         profile_id: profile.id.clone(),
         cheats: profile.cheats.len(),
+        log_path: log.as_ref().map(|l| l.path().display().to_string()),
     };
-    let info = game_info(&live);
+    if let Some(log) = &log {
+        log.write(serde_json::json!({
+            "type": "start",
+            "game": &info.name,
+            "exe": &info.exe,
+            "arch": &info.arch,
+            "engine": &info.engine,
+            "verdict": &info.verdict,
+            "provider": kind.label(),
+            "model": &config.model,
+            "profileId": &profile.id,
+            "savedCheats": profile.cheats.len(),
+            "goal": goal.trim(),
+        }));
+    }
     let handle = app.clone();
+    let event_log = log.clone();
     let emit: Emitter = Arc::new(move |e: Event| {
+        if let Some(log) = &event_log {
+            log.event(&e);
+        }
         let _ = handle.emit("agent-event", e);
     });
     let port = Arc::new(Port {
         app: app.clone(),
         next: AtomicU32::new(0),
         pending: Mutex::new(HashMap::new()),
+        log: log.clone(),
     });
     let game = Arc::new(LiveGame {
         live: Arc::clone(&live),
@@ -581,7 +623,11 @@ pub fn agent_start(
         profile,
         Arc::clone(&emit),
     ));
-    let agent = Agent::new(provider, Arc::clone(&tools), &info, emit);
+    let mut agent = Agent::new(provider, Arc::clone(&tools), &info, emit);
+    if let Some(log) = &log {
+        let log = Arc::clone(log);
+        agent = agent.with_trace(Arc::new(move |t| log.trace(&t)));
+    }
     let run = Arc::new(Run {
         generation: live.generation,
         agent: Arc::new(AsyncMutex::new(agent)),
@@ -589,6 +635,7 @@ pub fn agent_start(
         cancel: Arc::new(Cancel::default()),
         port,
         view: view.clone(),
+        log,
     });
     *ai.run.lock().unwrap() = Some(Arc::clone(&run));
     run.spawn(at_agent::prompt::kickoff(&goal))?;
@@ -605,10 +652,13 @@ pub fn agent_send(
     if text.trim().is_empty() {
         return Ok(());
     }
-    run_for(&ai, &trainer)?.spawn(text.trim().to_string())
+    let run = run_for(&ai, &trainer)?;
+    run.spawn(text.trim().to_string())?;
+    run.log(serde_json::json!({ "type": "user", "text": text.trim() }));
+    Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Answer {
     Done,
@@ -628,6 +678,7 @@ pub fn agent_answer(ai: State<'_, AiState>, id: u32, answer: Answer) -> Res<()> 
         .unwrap()
         .remove(&id)
         .ok_or("That question was already answered.")?;
+    run.log(serde_json::json!({ "type": "answer", "id": id, "answer": &answer }));
     let reply = match answer {
         Answer::Done => Reply::Done,
         Answer::Yes => Reply::Yes,
@@ -642,6 +693,7 @@ pub fn agent_answer(ai: State<'_, AiState>, id: u32, answer: Answer) -> Res<()> 
 #[tauri::command]
 pub fn agent_stop(ai: State<'_, AiState>) {
     if let Some(run) = ai.current_run() {
+        run.log(serde_json::json!({ "type": "stopPressed" }));
         run.stop();
     }
 }
@@ -650,6 +702,7 @@ pub fn agent_stop(ai: State<'_, AiState>) {
 #[tauri::command]
 pub fn agent_reset(ai: State<'_, AiState>) {
     if let Some(run) = ai.run.lock().unwrap().take() {
+        run.log(serde_json::json!({ "type": "newHunt" }));
         run.stop();
         run.tools.revert_test_patches();
     }
@@ -739,10 +792,8 @@ pub async fn profile_apply(
         ));
     }
     // Values the AI found this session don't need finding again.
-    let found = ai
-        .run
-        .lock()
-        .unwrap()
+    let run = ai.run.lock().unwrap().clone();
+    let found = run
         .as_ref()
         .map(|r| r.tools.found_values())
         .unwrap_or_default();
@@ -752,6 +803,11 @@ pub async fn profile_apply(
     })
     .await
     .map_err(|e| format!("The task stopped unexpectedly: {e}"))?;
+    if let Some(run) = &run {
+        run.log(
+            serde_json::json!({ "type": "trainerLoaded", "profileId": &id, "problems": &problems }),
+        );
+    }
     Ok(ApplyView {
         table: live.table_view(),
         problems,

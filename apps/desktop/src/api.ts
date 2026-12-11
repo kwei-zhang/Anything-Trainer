@@ -459,6 +459,8 @@ export interface AgentView {
   model: string;
   profileId: string;
   cheats: number;
+  /** The full debug log of this run, if it could be written. */
+  logPath: string | null;
 }
 
 export type Ask =
@@ -966,7 +968,7 @@ const aiMock = (() => {
       this.reset();
       stopped = false;
       const c = config(selected);
-      agentView = { provider: LABELS[selected][0], model: c.model, profileId: "mock-trainer-1765280000", cheats: 0 };
+      agentView = { provider: LABELS[selected][0], model: c.model, profileId: "mock-trainer-1765280000", cheats: 0, logPath: null };
       hunt(goal);
       return agentView;
     },
