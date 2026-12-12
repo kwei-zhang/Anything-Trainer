@@ -24,6 +24,7 @@ import { Icon, type IconName } from "../icons";
 import { agentStore } from "../agentStore";
 import { AiBuilder, SavedTrainers, type AiRequest } from "./AiBuilder";
 import { WaitingCheats } from "./WaitingCheats";
+import { CheatEngineTable } from "./CheatEngineTable";
 
 const VERDICT: Record<string, { tone: string; icon: IconName; name: string }> = {
   allowed: { tone: "allowed", icon: "allowed", name: "Allowed" },
@@ -544,6 +545,15 @@ function Attached({
         }
       />
       <WaitingCheats refresh={pendingTick} onTable={setTable} />
+      <CheatEngineTable
+        game={session.game}
+        table={table}
+        onAdded={(t, problems) => {
+          setTable(t);
+          setSavedTick((n) => n + 1);
+          setError(problems.length ? `Some cheats couldn't be added. ${problems.join(" ")}` : null);
+        }}
+      />
       {MANUAL_TOOLS && (
         <>
           <SavedTrainers onApply={applyTrainer} refresh={savedTick} />

@@ -1046,6 +1046,11 @@ pub(crate) fn apply_profile(
     let engines = Engines {
         unity: unity.as_ref().and_then(|r| r.as_ref().ok()),
         unreal: unreal.as_ref().and_then(|r| r.as_ref().ok()),
+        pointer_size: if live.session.info().arch == "x86" {
+            4
+        } else {
+            8
+        },
     };
     let mut problems = Vec::new();
     for cheat in &profile.cheats {
@@ -1185,6 +1190,12 @@ pub(crate) fn apply_profile(
                         class.as_deref().unwrap_or("World"),
                         path.join(".")
                     )),
+                    Implementation::PointerValue {
+                        module,
+                        offset,
+                        offsets,
+                        ..
+                    } => Some(at_core::ct::chain_text(module, *offset, offsets)),
                     _ => None,
                 };
                 add_entry_at(

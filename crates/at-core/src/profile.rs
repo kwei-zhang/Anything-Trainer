@@ -150,6 +150,21 @@ pub enum Implementation {
         /// Values to set, by path as the save reader lists them.
         changes: Vec<SaveChange>,
     },
+    /// A value at a fixed place in a module, or behind a chain of pointers
+    /// that starts there: how Cheat Engine tables keep values.
+    #[serde(rename_all = "camelCase")]
+    PointerValue {
+        module: String,
+        /// From the module's base to the start of the chain.
+        offset: u64,
+        /// For each hop: read a pointer at the current address, then add
+        /// this. Empty for a value at the fixed place itself.
+        #[serde(default)]
+        offsets: Vec<i64>,
+        value_type: ValueType,
+        #[serde(default)]
+        value: Option<String>,
+    },
     /// A value that moves between sessions, found again each time: the
     /// trainer asks the player what the game shows and scans for it.
     #[serde(rename_all = "camelCase")]
@@ -187,6 +202,9 @@ pub struct SaveChange {
     pub value: String,
 }
 
+/// Longest pointer chain a [`Implementation::PointerValue`] follows.
+pub const MAX_POINTER_HOPS: usize = 16;
+
 /// Most values one save edit changes.
 pub const MAX_SAVE_CHANGES: usize = 64;
 
@@ -215,20 +233,23 @@ pub enum UnrealRoot {
 pub struct Engines<'r, 'a> {
     pub unity: Option<&'r Runtime<'a>>,
     pub unreal: Option<&'r Unreal<'a>>,
+    /// The game's pointer size, for pointer chains: 4 in 32-bit games;
+    /// 0 means 8.
+    pub pointer_size: u8,
 }
 
 impl<'r, 'a> Engines<'r, 'a> {
     pub fn unity(rt: &'r Runtime<'a>) -> Self {
         Engines {
             unity: Some(rt),
-            unreal: None,
+            ..Default::default()
         }
     }
 
     pub fn unreal(ue: &'r Unreal<'a>) -> Self {
         Engines {
-            unity: None,
             unreal: Some(ue),
+            ..Default::default()
         }
     }
 }
@@ -453,6 +474,27 @@ impl Cheat {
                 }
                 Ok(())
             }
+            Implementation::PointerValue {
+                module,
+                offsets,
+                value_type,
+                value,
+                ..
+            } => {
+                if module.trim().is_empty() {
+                    return Err(format!("“{}” doesn't say which module it's in.", self.name));
+                }
+                if offsets.len() > MAX_POINTER_HOPS {
+                    return Err(format!(
+                        "“{}” follows more than {MAX_POINTER_HOPS} pointers.",
+                        self.name
+                    ));
+                }
+                if let Some(v) = value {
+                    value_type.encode_text(v)?;
+                }
+                Ok(())
+            }
             Implementation::FindValue {
                 value_type,
                 encoding,
@@ -659,6 +701,48 @@ impl Cheat {
                 }
                 return Ok(Resolved::Value {
                     locator: found.locator,
+                    address,
+                    value_type: *value_type,
+                    hold: value
+                        .as_deref()
+                        .map(|v| value_type.encode_text(v))
+                        .transpose()?,
+                });
+            }
+            Implementation::PointerValue {
+                module,
+                offset,
+                offsets,
+                value_type,
+                value,
+            } => {
+                let m = modules
+                    .iter()
+                    .find(|m| m.name.eq_ignore_ascii_case(module))
+                    .ok_or_else(|| {
+                        format!(
+                            "{module} isn't loaded in the game, so “{}” can't be found.",
+                            self.name
+                        )
+                    })?;
+                if *offset >= m.size {
+                    return Err(format!(
+                        "“{}” is outside {module}. The game may have been updated since the table was made.",
+                        self.name
+                    ));
+                }
+                let locator = Locator {
+                    base: m.base + offset,
+                    hops: offsets.iter().map(|&o| o as u64).collect(),
+                    pointer_size: if engines.pointer_size == 4 { 4 } else { 8 },
+                    guard: None,
+                    checks: Vec::new(),
+                };
+                // Pointers on the way are often empty until the game loads a
+                // level; the entry follows the chain again on every use.
+                let address = locator.resolve(mem).unwrap_or(locator.base);
+                return Ok(Resolved::Value {
+                    locator,
                     address,
                     value_type: *value_type,
                     hold: value
@@ -1088,6 +1172,69 @@ mod tests {
         let bak = store.backup(&p.id).unwrap();
         assert!(bak.to_string_lossy().ends_with(".json.bak"));
         assert_eq!(store.list().len(), 1);
+    }
+
+    #[test]
+    fn pointer_values_follow_their_chain_in_either_bitness() {
+        let mem = FakeMemory::new();
+        // game.exe+0x40 holds a pointer to an object; gold is at +0x2C.
+        let mut statics = vec![0u8; 0x100];
+        statics[0x40..0x48].copy_from_slice(&0x2000u64.to_le_bytes());
+        mem.add_region(BASE, statics, true, false);
+        mem.add_region(0x2000, vec![0u8; 0x40], true, false);
+        let modules = vec![Module {
+            name: "game.exe".into(),
+            base: BASE,
+            size: 0x100,
+            path: String::new(),
+        }];
+        let gold = |offsets: Vec<i64>, offset: u64| Cheat {
+            id: "gold".into(),
+            name: "Gold".into(),
+            description: String::new(),
+            hotkey: None,
+            implementation: Implementation::PointerValue {
+                module: "GAME.exe".into(),
+                offset,
+                offsets,
+                value_type: ValueType::I32,
+                value: Some("999".into()),
+            },
+        };
+        let wide = Engines::default();
+        let r = gold(vec![0x2C], 0x40)
+            .resolve(&mem, &modules, &wide)
+            .unwrap();
+        assert_eq!(r.address(), 0x202C);
+        let Resolved::Value { hold, .. } = r else {
+            panic!("not a value")
+        };
+        assert_eq!(hold, Some(999i32.to_le_bytes().to_vec()));
+        // A plain module address.
+        let fixed = gold(vec![], 0x80).resolve(&mem, &modules, &wide).unwrap();
+        assert_eq!(fixed.address(), BASE + 0x80);
+        // In a 32-bit game only 4 bytes are read: the upper half is junk here.
+        mem.poke(BASE + 0x44, &[0xAA; 4]);
+        let narrow = Engines {
+            pointer_size: 4,
+            ..Engines::default()
+        };
+        let r = gold(vec![0x2C], 0x40)
+            .resolve(&mem, &modules, &narrow)
+            .unwrap();
+        assert_eq!(r.address(), 0x202C);
+        // An empty pointer still gives an entry; the table follows it later.
+        mem.poke(BASE + 0x40, &[0; 8]);
+        assert!(
+            gold(vec![0x2C], 0x40)
+                .resolve(&mem, &modules, &wide)
+                .is_ok()
+        );
+        let err = gold(vec![], 0x500)
+            .resolve(&mem, &modules, &wide)
+            .unwrap_err();
+        assert!(err.contains("outside"), "{err}");
+        assert!(gold(vec![0; 17], 0).validate().is_err());
     }
 
     #[test]

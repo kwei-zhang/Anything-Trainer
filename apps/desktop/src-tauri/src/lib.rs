@@ -122,6 +122,9 @@ pub fn run() {
             ai::profile_apply,
             ai::repair_broken,
             ai::repair_keep,
+            ai::ct_read,
+            ai::ct_add,
+            ai::ct_export,
             ai::profile_delete,
         ])
         .build(tauri::generate_context!())

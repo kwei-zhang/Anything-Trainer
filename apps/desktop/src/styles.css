@@ -981,3 +981,22 @@ h1.title-only {
     transform: rotate(360deg);
   }
 }
+
+/* Cheat Engine tables */
+
+.ct-pick {
+  width: 18px;
+  height: 18px;
+  margin: 0 4px;
+  accent-color: var(--accent-fill);
+  flex: none;
+}
+
+.row.skipped .row-title {
+  color: var(--label-secondary);
+}
+
+.ct-exported {
+  margin-top: 8px;
+  color: var(--green);
+}

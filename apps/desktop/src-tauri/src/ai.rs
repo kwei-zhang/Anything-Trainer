@@ -894,3 +894,96 @@ pub async fn profile_apply(
 pub fn profile_delete(ai: State<'_, AiState>, id: String) -> Res<()> {
     ai.profiles.delete(&id)
 }
+
+// ---------- Cheat Engine tables ----------
+
+/// Read a Cheat Engine table for the attached game. Nothing in it is run;
+/// the player picks which cheats to add.
+#[tauri::command]
+pub async fn ct_read(
+    trainer: State<'_, TrainerState>,
+    path: PathBuf,
+) -> Res<at_core::ct::Imported> {
+    let live = trainer.live()?;
+    let exe = live.game.exe.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let size = std::fs::metadata(&path)
+            .map_err(|e| format!("Couldn't read {}: {e}", path.display()))?
+            .len();
+        if size > at_core::ct::MAX_TABLE as u64 {
+            return Err("The table is too large.".to_string());
+        }
+        let bytes =
+            std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+        at_core::ct::import(&String::from_utf8_lossy(&bytes), &exe)
+    })
+    .await
+    .map_err(|e| format!("The task stopped unexpectedly: {e}"))?
+}
+
+/// The attached game's saved trainer, if it has one.
+fn trainer_for(ai: &AiState, live: &Live) -> Option<Profile> {
+    ai.profiles
+        .list()
+        .into_iter()
+        .find(|p| p.matches(&live.identity))
+}
+
+/// Add cheats read from a table to the attached game's trainer (made if it
+/// has none), save it, and put them in the cheat table.
+#[tauri::command]
+pub async fn ct_add(
+    app: AppHandle,
+    ai: State<'_, AiState>,
+    trainer: State<'_, TrainerState>,
+    cheats: Vec<at_core::profile::Cheat>,
+) -> Res<ApplyView> {
+    let live = trainer.live()?;
+    if cheats.is_empty() {
+        return Err("Pick at least one cheat to add.".into());
+    }
+    let mut profile = trainer_for(&ai, &live)
+        .unwrap_or_else(|| Profile::new(live.game.clone(), Some("Cheat Engine table".into())));
+    for mut cheat in cheats {
+        // A hotkey the trainer already uses stays with the cheat that has it.
+        let taken = |h: &String| {
+            profile
+                .cheats
+                .iter()
+                .any(|c| c.hotkey.as_ref().is_some_and(|k| k.eq_ignore_ascii_case(h)))
+        };
+        if cheat.hotkey.as_ref().is_some_and(taken) {
+            cheat.hotkey = None;
+        }
+        profile.add_cheat(cheat)?;
+    }
+    ai.profiles.save(&profile)?;
+    let problems = tauri::async_runtime::spawn_blocking({
+        let live = Arc::clone(&live);
+        move || crate::trainer::apply_profile(&app, &live, &profile, &HashMap::new())
+    })
+    .await
+    .map_err(|e| format!("The task stopped unexpectedly: {e}"))?;
+    Ok(ApplyView {
+        table: live.table_view(),
+        problems,
+    })
+}
+
+/// Write the attached game's trainer as a Cheat Engine table. Returns the
+/// cheats a table can't hold.
+#[tauri::command]
+pub fn ct_export(
+    ai: State<'_, AiState>,
+    trainer: State<'_, TrainerState>,
+    path: PathBuf,
+) -> Res<Vec<at_core::ct::Skipped>> {
+    let live = trainer.live()?;
+    let profile = trainer_for(&ai, &live).ok_or("This game has no saved trainer to export yet.")?;
+    let out = at_core::ct::export(&profile);
+    if out.skipped.len() == profile.cheats.len() {
+        return Err("None of this trainer's cheats can be written to a Cheat Engine table.".into());
+    }
+    std::fs::write(&path, out.xml).map_err(|e| format!("Couldn't save {}: {e}", path.display()))?;
+    Ok(out.skipped)
+}
