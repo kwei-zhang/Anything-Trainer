@@ -20,6 +20,7 @@ mod secrets;
 mod session;
 #[cfg(windows)]
 mod win;
+mod window;
 
 use std::path::Path;
 
@@ -28,6 +29,7 @@ use serde::Serialize;
 
 pub use secrets::{delete_secret, get_secret, set_secret};
 pub use session::{FREEZE_INTERVAL, Session, SessionInfo, StopReason, Writer};
+pub use window::{GameWindow, WindowRect, game_window};
 
 /// Name of the process-memory backend compiled into this build.
 pub const fn backend_name() -> &'static str {

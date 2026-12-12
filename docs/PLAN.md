@@ -1,6 +1,6 @@
 # Anything-Trainer: project plan
 
-Status: Phases 0 to 6 are built: scaffold, guard and detection, memory engine and runtime, the AI agent with the scan route, the Unity route (Mono and IL2CPP), the Unreal route (UE4 and UE5), and Mode 2 for script engines (save-file editing and values found again each session). Phases 4 and 5 together are Mode 1 and Phase 6 is Mode 2 (see [Two modes](#two-modes)). They are tested against simulated engines and hand-built save files only, and still need a try on Windows with real games. Phase 7 (hardening and reach) is in progress, one piece per pull request: 7a (32-bit games), 7b (auto-repair after game updates) and 7c (`.CT` import and export) are built; 7d (in-game overlay) is next. Phase 8 (a shared trainer library) is designed below but not started.
+Status: Phases 0 to 6 are built: scaffold, guard and detection, memory engine and runtime, the AI agent with the scan route, the Unity route (Mono and IL2CPP), the Unreal route (UE4 and UE5), and Mode 2 for script engines (save-file editing and values found again each session). Phases 4 and 5 together are Mode 1 and Phase 6 is Mode 2 (see [Two modes](#two-modes)). They are tested against simulated engines and hand-built save files only, and still need a try on Windows with real games. Phase 7 (hardening and reach) is built, one piece per pull request: 7a (32-bit games), 7b (auto-repair after game updates), 7c (`.CT` import and export) and 7d (in-game overlay); code signing is still a TODO. Phase 8 (a shared trainer library) is designed below but not started.
 
 ## Goal
 
@@ -191,6 +191,12 @@ Games fall into two groups by how much the engine tells us about the game's data
 - **Export.** `aob_patch` becomes an Auto Assembler script (`aobscanmodule`, `registersymbol`, `db` patched, `db` original) and `pointer_value` an address entry with offsets, each with its hotkey. Unity, Unreal, save-edit and find-again cheats can't be expressed in a table and are listed as left out. Exporting and importing again gives back the same cheats (tested).
 - **Trainer page.** "Cheat Engine Tables" has **Import .CT…** (shows what can be added, ticked unless already in the cheat table, and what can't, with reasons; the picked cheats are added to the game's trainer, made if it has none, and loaded into the cheat table) and **Export .CT…** (saves the game's trainer through a save dialog). The agent gets no new tools.
 
+**Phase 7d as built (in-game overlay):**
+- **A window, not a hook.** The overlay is a second app window (`overlay`, loading `index.html#overlay`): see-through, without a frame, always on top, left out of the taskbar, never focused, and click-through (`set_ignore_cursor_events`). Nothing is injected into the game and no graphics calls are hooked, so the guard and the anti-cheat picture are the same as without it.
+- **Following the game** (`at_mem::game_window`). The game's main window is its largest visible top-level window on screen (launchers and splash screens are smaller). A thread in the app checks it 4 times a second: the overlay sits 16 px inside the game's top-left corner (scaled for the display), shows only while one of the game's windows is in front and not minimized, and hides otherwise, including when the player switches to the trainer. It is made when first needed and closed 4 seconds after the session ends, so the last note can be read. Closing the main window quits the app even while the overlay exists.
+- **What it shows** (`OverlayView.tsx`): the game's name and up to 12 cheats with their hotkeys and whether they're on, and a short note when a hotkey switches a cheat ("Infinite Gold: on") or the watchdog stops the session.
+- **Controls.** "In-Game Overlay" on the Trainer page has a switch and the overlay's hotkey (Ctrl+Shift+O by default), saved in `overlay.json` in the app's config folder. The hotkey works from inside the game and is registered with the session's cheat hotkeys; a cheat can't take it. Games in exclusive fullscreen cover the overlay; the page says to use borderless or windowed mode.
+
 **Built after Phase 3:**
 - The Games page shows the verdict, its reasons and the game's facts, but no longer lists the guard's raw evidence. The guard still gathers and uses it.
 - The Trainer page waits for the game and attaches by itself, like a stand-alone trainer. It finds the game's process in three steps:
@@ -237,7 +243,7 @@ Each phase ends in something that runs on a Windows PC.
 | 4. Unity route (Mode 1) | Mono and IL2CPP: find fields and methods by name through the game's runtime; saved field and method cheats (built) |
 | 5. Unreal route (Mode 1) | UE4 and UE5: find properties by name in the game's reflection data; saved property cheats (built) |
 | 6. Script and dynamic engines (Mode 2) | Godot, GameMaker, RPG Maker, Ren'Py, .NET/XNA: values found again each session with engine-aware scans, and save-file editing with backups (built) |
-| 7. Hardening and reach | One pull request each: 7a 32-bit code patches (built), 7b auto-repair after game updates (built), 7c `.CT` import/export (built), 7d in-game overlay. Code signing: TODO (no certificate or Azure Trusted Signing chosen yet) |
+| 7. Hardening and reach | One pull request each: 7a 32-bit code patches (built), 7b auto-repair after game updates (built), 7c `.CT` import/export (built), 7d in-game overlay (built). Code signing: TODO (no certificate or Azure Trusted Signing chosen yet) |
 | 8. Shared trainer library | Players upload trainers and download the ones for their game (see [Shared trainer library](#shared-trainer-library-phase-8)). Designed, not started |
 
 Work starts with Phases 0 to 2, with a stop at the end of each phase to try the build on Windows.
@@ -274,6 +280,7 @@ Proposed after Phase 3 and kept for after Mode 1. (Reading values from screensho
   - Phase 7a: a 32-bit single-player game: the AI finds what writes a value, the NOP patch works, and the saved cheat works after a restart.
   - Phase 7b: a game saved before an update (Steam's beta branches, or an older build from the depot): a saved code patch that stops matching after the update is found again and works after Keep; one that isn't is fixed by the AI with `replaces`.
   - Phase 7c: import a real community `.CT` for an allowed single-player game: its pointer entries and simple byte-patch scripts work, scripts with code caves and Lua are listed as skipped; export the trainer and open the table in Cheat Engine.
+  - Phase 7d: a game in borderless mode: the overlay sits in its corner, follows the window when moved, hides when the trainer or another app is in front, shows a note on hotkey presses, and lets clicks through; Ctrl+Shift+O hides and shows it; on a 150% display it stays inside the game; an exclusive-fullscreen game covers it.
   - Phase 5: one UE4 game and one UE5 game: the trainer finds the name table, object array and GWorld (`ue_search` answers within a few seconds), `ue_field` reads a value shown in game through a path from the world, and a saved `unreal_field` cheat holds it after a level load, after respawning and after restarting the game.
 
 ## Limits and risks
