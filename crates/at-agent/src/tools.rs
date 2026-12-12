@@ -336,7 +336,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "find_writers",
-            description: "Find the instructions that write to an address (64-bit games). Shows the player your `action` text and watches the address while they do it, until they press Done. Use it on the confirmed address of a value, with an action that changes it (\"Spend some gold\").",
+            description: "Find the instructions that write to an address (64-bit and 32-bit games). Shows the player your `action` text and watches the address while they do it, until they press Done. Use it on the confirmed address of a value, with an action that changes it (\"Spend some gold\").",
             schema: json!({"type": "object", "properties": {
                 "address": addr("The value's address"),
                 "size": {"type": "integer", "enum": [1, 2, 4, 8], "description": "The value's size in bytes (4 for i32/f32)."},

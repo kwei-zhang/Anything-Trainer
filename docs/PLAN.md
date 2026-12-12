@@ -1,6 +1,6 @@
 # Anything-Trainer: project plan
 
-Status: Phases 0 to 6 are built: scaffold, guard and detection, memory engine and runtime, the AI agent with the scan route, the Unity route (Mono and IL2CPP), the Unreal route (UE4 and UE5), and Mode 2 for script engines (save-file editing and values found again each session). Phases 4 and 5 together are Mode 1 and Phase 6 is Mode 2 (see [Two modes](#two-modes)). They are tested against simulated engines and hand-built save files only, and still need a try on Windows with real games. Phase 7 (hardening) is not built yet.
+Status: Phases 0 to 6 are built: scaffold, guard and detection, memory engine and runtime, the AI agent with the scan route, the Unity route (Mono and IL2CPP), the Unreal route (UE4 and UE5), and Mode 2 for script engines (save-file editing and values found again each session). Phases 4 and 5 together are Mode 1 and Phase 6 is Mode 2 (see [Two modes](#two-modes)). They are tested against simulated engines and hand-built save files only, and still need a try on Windows with real games. Phase 7 (hardening and reach) is in progress, one piece per pull request: 7a (32-bit games) is built; 7b (auto-repair after game updates), 7c (`.CT` import and export) and 7d (in-game overlay) are next. Phase 8 (a shared trainer library) is designed below but not started.
 
 ## Goal
 
@@ -171,6 +171,12 @@ Games fall into two groups by how much the engine tells us about the game's data
 - **AI tools:** `find_saves`, `read_save` (with a search), `save_changes` (what changed since the last read, after the player saved), `edit_save` (asks once per session, then backs up), `restore_save`, `save_save_edit` and `save_find_value`; `scan_start` takes an encoding. Save tools are offered for every game. The prompt has a script-engine route for Mode 2 games, and the engine notes say where each engine keeps saves and which encoding to scan with.
 - Not handled: encrypted saves, Ruby's tagged integers in memory (RGSS games use save edits), Python objects in memory (Ren'Py uses save edits).
 
+**Phase 7a as built (32-bit games):**
+- Find what writes works in 32-bit games. The trainer is 64-bit and the game runs under WOW64, so the debugger sets the game's threads' debug registers through their WOW64 context and accepts the WX86 breakpoint and single-step codes. Addresses above 4 GB are refused for such games. Disassembly, writer decoding and signatures already handled 32-bit code, so patches made in a 32-bit game are saved and found again as `aob_patch` cheats.
+- Pointer chains (`Locator`) read 4-byte pointers in 32-bit games (`pointer_size`). 7c's pointer cheats use this.
+- Calls into the game, and with them the Unity and Unreal routes, stay 64-bit only. The prompt tells the AI to use the scan route in 32-bit games.
+- CI builds a 32-bit `dummy-game` and runs the full hunt against it: find what writes, signature, NOP patch.
+
 **Built after Phase 3:**
 - The Games page shows the verdict, its reasons and the game's facts, but no longer lists the guard's raw evidence. The guard still gathers and uses it.
 - The Trainer page waits for the game and attaches by itself, like a stand-alone trainer. It finds the game's process in three steps:
@@ -217,9 +223,20 @@ Each phase ends in something that runs on a Windows PC.
 | 4. Unity route (Mode 1) | Mono and IL2CPP: find fields and methods by name through the game's runtime; saved field and method cheats (built) |
 | 5. Unreal route (Mode 1) | UE4 and UE5: find properties by name in the game's reflection data; saved property cheats (built) |
 | 6. Script and dynamic engines (Mode 2) | Godot, GameMaker, RPG Maker, Ren'Py, .NET/XNA: values found again each session with engine-aware scans, and save-file editing with backups (built) |
-| 7. Hardening and reach | Auto-repair after game updates, 32-bit code patches, `.CT` import/export, in-game overlay, code signing |
+| 7. Hardening and reach | One pull request each: 7a 32-bit code patches (built), 7b auto-repair after game updates, 7c `.CT` import/export, 7d in-game overlay. Code signing: TODO (no certificate or Azure Trusted Signing chosen yet) |
+| 8. Shared trainer library | Players upload trainers and download the ones for their game (see [Shared trainer library](#shared-trainer-library-phase-8)). Designed, not started |
 
 Work starts with Phases 0 to 2, with a stop at the end of each phase to try the build on Windows.
+
+### Shared trainer library (Phase 8)
+
+Design only; nothing is built yet.
+- **Hosting:** Vercel functions with a Neon Postgres database.
+- **Accounts:** GitHub sign-in to upload; downloading needs no account.
+- **Matching:** trainers are looked up by Steam app id, or by exe name when there is none, and by exe size, so players see which game version a trainer was made for.
+- **What is stored:** only the app's script-free profile JSON. A `.CT` table is converted on the player's computer first (7c), and only the cheats it could convert are uploaded. Raw Lua or Auto Assembler scripts are never stored.
+- **Checks on upload:** the server validates each profile with the same rules as `Profile::validate`, and refuses games the PvP guard blocks (the Steam categories and the anti-cheat list). The app still runs the guard on every attach, whatever the server says.
+- **Trust:** players report whether a trainer works on their version, and can report a trainer for removal. Players share only tables they made themselves.
 
 ### Ideas for later
 
@@ -240,6 +257,7 @@ Proposed after Phase 3 and kept for after Mode 1. (Reading values from screensho
   - Phase 3: let the AI build a trainer for one.
   - Phase 4: one Unity Mono game and one Unity IL2CPP game: `unity_search` finds the gold or health field, `unity_field` reads the value shown in game, a saved `unity_field` cheat holds it after a scene change and after restarting the game, and a saved `unity_method` cheat (such as skipping TakeDamage) works after a restart.
   - Phase 6: real saves of an RPG Maker MV or MZ game, an RPG Maker VX Ace game, a Godot game, a GameMaker game and a Ren'Py game: `find_saves` lists the save, `read_save` shows gold or a variable, an edit loads in game, Undo puts the file back, and a saved `save_edit` applies to a newer save another day. A `find_value` cheat in a Godot or GameMaker game is found again after a restart with one or two numbers typed.
+  - Phase 7a: a 32-bit single-player game: the AI finds what writes a value, the NOP patch works, and the saved cheat works after a restart.
   - Phase 5: one UE4 game and one UE5 game: the trainer finds the name table, object array and GWorld (`ue_search` answers within a few seconds), `ue_field` reads a value shown in game through a path from the world, and a saved `unreal_field` cheat holds it after a level load, after respawning and after restarting the game.
 
 ## Limits and risks
@@ -249,7 +267,7 @@ Proposed after Phase 3 and kept for after Mode 1. (Reading values from screensho
 - The Unity route depends on the runtime's exported API. IL2CPP builds before Unity 2018.3 lack `il2cpp_image_get_class` and fall back to the scan route; obfuscated games have meaningless names. The Mono JIT may inline small methods into their callers, so patching those has no effect, and IL2CPP may share one compiled body between identical methods, so patching one patches all of them.
 - The Unreal route reads the engine's data directly. Games that encrypt their names or object array (some with custom anti-tamper), heavily modified engines, 32-bit games and Unreal Engine 3 or earlier fall back to the scan route. GWorld is taken to be the first variable in the executable's data that holds the live world. Bools that share a byte with other flags can't be held. Blueprint and C++ functions aren't patched by name; actions are stopped through the scan route's code patches. Reading every object takes a few seconds in a big game, on every Unreal tool call.
 - Save edits depend on reading each format exactly. The readers are checked against the published formats and hand-built files, not yet real saves; every edit is re-read before writing and backed up, so a wrong read fails safely. A game running with the save loaded may save over an edit, so edits are meant for the title screen. LZString, Ruby Marshal and pickle variants beyond what's listed are read as unknown binary.
-- Antivirus tools often flag memory editors. Code signing in Phase 7 reduces this.
+- Antivirus tools often flag memory editors. Code signing would reduce this; it is a TODO until a certificate (or Azure Trusted Signing) is chosen.
 - Providers' safety systems may decline some reverse-engineering steps. The app reports this instead of failing silently, and the user can switch model or provider.
 - Agent quality varies widely between models. Small local models will often fail the scan route; the app warns about this rather than blocking them.
 - Each provider's API changes over time. Adapters are isolated so one can be fixed without touching the agent loop.

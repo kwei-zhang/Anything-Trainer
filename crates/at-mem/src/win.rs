@@ -313,12 +313,13 @@ impl Target for WinProcess {
     #[cfg(target_arch = "x86_64")]
     fn watch_writes(
         &self,
+        wow64: bool,
         addr: u64,
         size: usize,
         duration: std::time::Duration,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Vec<(u64, u32)>, String> {
-        crate::debug::watch_writes(self.pid, addr, size, duration, cancel)
+        crate::debug::watch_writes(self.pid, wow64, addr, size, duration, cancel)
     }
 
     fn alloc(&self, size: usize, executable: bool) -> Result<u64, String> {

@@ -20,6 +20,9 @@ use at_core::value::ValueType;
 use at_mem::StopReason;
 
 const EXE: &str = env!("CARGO_BIN_EXE_dummy-game");
+/// A 32-bit build of dummy-game (i686-pc-windows-msvc), set by CI. The
+/// 32-bit test is skipped without it.
+const X86_EXE_VAR: &str = "DUMMY_GAME_X86";
 
 struct Game {
     child: Child,
@@ -29,7 +32,11 @@ struct Game {
 
 impl Game {
     fn start() -> Game {
-        let mut child = Command::new(EXE)
+        Game::start_exe(Path::new(EXE))
+    }
+
+    fn start_exe(exe: &Path) -> Game {
+        let mut child = Command::new(exe)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -197,8 +204,24 @@ fn scan_write_freeze_pattern_and_patch() {
 /// that instruction, and patch it out.
 #[test]
 fn find_writers_signature_and_nop() {
-    let mut game = Game::start();
-    let session = at_mem::attach(game.pid(), token(), |_| {}).expect("attach");
+    find_writers_signature_and_nop_in(Path::new(EXE), "x64");
+}
+
+/// The same hunt in a 32-bit game, which the debugger watches through WOW64.
+#[test]
+fn find_writers_signature_and_nop_32_bit() {
+    let Some(exe) = std::env::var_os(X86_EXE_VAR) else {
+        eprintln!("{X86_EXE_VAR} isn't set; skipping the 32-bit hunt.");
+        return;
+    };
+    find_writers_signature_and_nop_in(Path::new(&exe), "x86");
+}
+
+fn find_writers_signature_and_nop_in(exe: &Path, arch: &str) {
+    let mut game = Game::start_exe(exe);
+    let token = authorize(exe.parent().unwrap()).expect("the dummy game's folder is allowed");
+    let session = at_mem::attach(game.pid(), token, |_| {}).expect("attach");
+    assert_eq!(session.info().arch, arch);
     let gold = game.addr("gold");
     let cancel = AtomicBool::new(false);
 
@@ -228,7 +251,7 @@ fn find_writers_signature_and_nop() {
     let module = modules.iter().find(|m| m.name == "dummy-game.exe").unwrap();
     let mut code = vec![0u8; MAX_SIGNATURE + 16];
     session.read(instr.address, &mut code).unwrap();
-    let sig = make_signature(&code, instr.address, "x64", |p| {
+    let sig = make_signature(&code, instr.address, arch, |p| {
         pattern::scan(&session, p, Scope::Module(module), &modules).map(|m| m.len())
     })
     .expect("signature");
