@@ -1,6 +1,15 @@
 // The AI trainer builder and the game's saved trainers, on the Trainer page.
 import { Fragment, useEffect, useRef, useState } from "react";
-import { agent, ai, profiles, type AiSettings, type Answer, type AskEvent, type SavedTrainer } from "../api";
+import {
+  agent,
+  ai,
+  profiles,
+  type AiSettings,
+  type Answer,
+  type AskEvent,
+  type RepairTarget,
+  type SavedTrainer,
+} from "../api";
 import { agentStore, listenToAgent, useAgent, type Item } from "../agentStore";
 import { Icon } from "../icons";
 
@@ -33,6 +42,14 @@ function keySteps(items: Item[]): { item: Item; key: number }[] {
     });
 }
 
+/** A hunt another part of the page asks for, like repairing a cheat. */
+export interface AiRequest {
+  /** Changes for every new request. */
+  id: number;
+  goal: string;
+  repair: RepairTarget | null;
+}
+
 function tokens(n: number) {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 }
@@ -41,10 +58,12 @@ export function AiBuilder({
   game,
   navigate,
   onCheatSaved,
+  request = null,
 }: {
   game: string;
   navigate: (page: string) => void;
   onCheatSaved: (profileId: string) => void;
+  request?: AiRequest | null;
 }) {
   const state = useAgent();
   const [settings, setSettings] = useState<AiSettings | null>(null);
@@ -53,6 +72,7 @@ export function AiBuilder({
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const lastSaved = useRef(state.saved);
+  const handled = useRef<number | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -74,13 +94,20 @@ export function AiBuilder({
   const provider = settings?.providers.find((p) => p.kind === settings.selected);
   const ready = provider && (!provider.needsKey || provider.hasKey) && provider.config.model;
 
-  async function start(text: string) {
+  // A hunt asked for elsewhere on the page; it replaces any hunt still running.
+  useEffect(() => {
+    if (!request || request.id === handled.current || !ready) return;
+    handled.current = request.id;
+    start(request.goal, request.repair);
+  }, [request, ready]);
+
+  async function start(text: string, repair: RepairTarget | null = null) {
     if (!text.trim()) return;
     setError(null);
     setStarting(true);
     agentStore.begin(text.trim());
     try {
-      agentStore.started(await agent.start(text.trim()));
+      agentStore.started(await agent.start(text.trim(), repair));
       setGoal("");
     } catch (e) {
       agentStore.clear();

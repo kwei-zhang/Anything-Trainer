@@ -82,6 +82,10 @@ pub enum Implementation {
         original: String,
         /// Bytes written while the cheat is on, as hex.
         patched: String,
+        /// What the code around the patch looked like when it was saved, so
+        /// it can be found again after a game update.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repair: Option<RepairInfo>,
     },
     /// Hold a field of a Unity game's C# objects, found by name through the
     /// game's scripting runtime each time.
@@ -158,6 +162,22 @@ pub enum Implementation {
         #[serde(default)]
         value: Option<String>,
     },
+}
+
+/// The code around an [`Implementation::AobPatch`] when it was saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepairInfo {
+    /// The patch's address minus the module's base.
+    pub rva: u64,
+    /// Bytes before the patch as they were, then whole instructions from
+    /// the patch on with their moving parts wild: a pattern.
+    pub context: String,
+    /// Where the patch starts in `context`, in bytes.
+    pub context_at: u32,
+    /// The patched instructions as text: "sub [rcx+0x10], eax".
+    #[serde(default)]
+    pub instruction: String,
 }
 
 /// One value a [`Implementation::SaveEdit`] sets.
@@ -541,6 +561,7 @@ impl Cheat {
                 offset,
                 original,
                 patched,
+                ..
             } => (module, pattern, offset, original, patched),
             Implementation::UnityField {
                 assembly,
@@ -793,6 +814,23 @@ impl Profile {
         exe.is_some_and(|e| e.eq_ignore_ascii_case(&self.game.exe))
     }
 
+    /// Put `cheat` in the place of the cheat with id `id`, keeping that id,
+    /// and its hotkey unless the new cheat has one.
+    pub fn replace_cheat(&mut self, id: &str, mut cheat: Cheat) -> Result<(), String> {
+        cheat.validate()?;
+        let old = self
+            .cheats
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| format!("The trainer has no cheat “{id}” to replace."))?;
+        cheat.id = old.id.clone();
+        if cheat.hotkey.as_deref().is_none_or(|h| h.trim().is_empty()) {
+            cheat.hotkey = old.hotkey.clone();
+        }
+        *old = cheat;
+        Ok(())
+    }
+
     /// The cheat's id is unique within the profile.
     pub fn add_cheat(&mut self, mut cheat: Cheat) -> Result<(), String> {
         cheat.validate()?;
@@ -897,6 +935,15 @@ impl ProfileStore {
     pub fn delete(&self, id: &str) -> Result<(), String> {
         fs::remove_file(self.path(id)?).map_err(|e| format!("Couldn't delete the trainer: {e}"))
     }
+
+    /// Copy the saved trainer to `<id>.json.bak`, replacing an older copy.
+    /// Returns the copy's path.
+    pub fn backup(&self, id: &str) -> Result<PathBuf, String> {
+        let path = self.path(id)?;
+        let bak = path.with_extension("json.bak");
+        fs::copy(&path, &bak).map_err(|e| format!("Couldn't back up the trainer: {e}"))?;
+        Ok(bak)
+    }
 }
 
 #[cfg(test)]
@@ -927,6 +974,7 @@ mod tests {
                 offset,
                 original: original.into(),
                 patched: patched.into(),
+                repair: None,
             },
         }
     }
@@ -1011,6 +1059,35 @@ mod tests {
         assert!(store.load("../etc").is_err());
         store.delete(&p.id).unwrap();
         assert!(store.list().is_empty());
+    }
+
+    #[test]
+    fn replacing_a_cheat_keeps_its_id_and_hotkey() {
+        let mut p = Profile::new(game(), None);
+        let mut old = cheat("Infinite gold", "29 41 10 C3", 0, "29 41 10", "90 90 90");
+        old.hotkey = Some("Ctrl+F1".into());
+        p.add_cheat(old).unwrap();
+        let new = cheat("Gold (v2)", "29 41 10 48", 0, "29 41 10", "90 90 90");
+        p.replace_cheat("infinite-gold", new).unwrap();
+        assert_eq!(p.cheats.len(), 1);
+        assert_eq!(p.cheats[0].id, "infinite-gold");
+        assert_eq!(p.cheats[0].name, "Gold (v2)");
+        assert_eq!(p.cheats[0].hotkey.as_deref(), Some("Ctrl+F1"));
+        let other = cheat("x", "29 41 10 C3", 0, "29 41 10", "90 90 90");
+        assert!(p.replace_cheat("missing", other).is_err());
+    }
+
+    #[test]
+    fn backups_sit_beside_the_trainer_and_are_not_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::new(dir.path());
+        let mut p = Profile::new(game(), None);
+        p.add_cheat(cheat("Gold", "29 41 10 C3", 0, "29 41 10", "90 90 90"))
+            .unwrap();
+        store.save(&p).unwrap();
+        let bak = store.backup(&p.id).unwrap();
+        assert!(bak.to_string_lossy().ends_with(".json.bak"));
+        assert_eq!(store.list().len(), 1);
     }
 
     #[test]

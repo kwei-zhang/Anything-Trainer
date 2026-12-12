@@ -19,6 +19,7 @@ pub mod pattern;
 pub mod pe;
 pub mod pick;
 pub mod profile;
+pub mod repair;
 pub mod saves;
 pub mod scan;
 pub mod scanner;

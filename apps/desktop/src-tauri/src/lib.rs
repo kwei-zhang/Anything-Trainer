@@ -120,6 +120,8 @@ pub fn run() {
             ai::agent_state,
             ai::profiles_list,
             ai::profile_apply,
+            ai::repair_broken,
+            ai::repair_keep,
             ai::profile_delete,
         ])
         .build(tauri::generate_context!())

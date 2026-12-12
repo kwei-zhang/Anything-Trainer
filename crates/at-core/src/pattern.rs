@@ -40,6 +40,11 @@ impl Pattern {
         self.bytes.len()
     }
 
+    /// The pattern's bytes; `None` is a wildcard.
+    pub fn bytes(&self) -> &[Option<u8>] {
+        &self.bytes
+    }
+
     pub fn is_empty(&self) -> bool {
         self.bytes.is_empty()
     }

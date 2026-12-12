@@ -1,6 +1,6 @@
 # Anything-Trainer: project plan
 
-Status: Phases 0 to 6 are built: scaffold, guard and detection, memory engine and runtime, the AI agent with the scan route, the Unity route (Mono and IL2CPP), the Unreal route (UE4 and UE5), and Mode 2 for script engines (save-file editing and values found again each session). Phases 4 and 5 together are Mode 1 and Phase 6 is Mode 2 (see [Two modes](#two-modes)). They are tested against simulated engines and hand-built save files only, and still need a try on Windows with real games. Phase 7 (hardening and reach) is in progress, one piece per pull request: 7a (32-bit games) is built; 7b (auto-repair after game updates), 7c (`.CT` import and export) and 7d (in-game overlay) are next. Phase 8 (a shared trainer library) is designed below but not started.
+Status: Phases 0 to 6 are built: scaffold, guard and detection, memory engine and runtime, the AI agent with the scan route, the Unity route (Mono and IL2CPP), the Unreal route (UE4 and UE5), and Mode 2 for script engines (save-file editing and values found again each session). Phases 4 and 5 together are Mode 1 and Phase 6 is Mode 2 (see [Two modes](#two-modes)). They are tested against simulated engines and hand-built save files only, and still need a try on Windows with real games. Phase 7 (hardening and reach) is in progress, one piece per pull request: 7a (32-bit games) and 7b (auto-repair after game updates) are built; 7c (`.CT` import and export) and 7d (in-game overlay) are next. Phase 8 (a shared trainer library) is designed below but not started.
 
 ## Goal
 
@@ -177,6 +177,13 @@ Games fall into two groups by how much the engine tells us about the game's data
 - Calls into the game, and with them the Unity and Unreal routes, stay 64-bit only. The prompt tells the AI to use the scan route in 32-bit games.
 - CI builds a 32-bit `dummy-game` and runs the full hunt against it: find what writes, signature, NOP patch.
 
+**Phase 7b as built (auto-repair after game updates):**
+- **What is recorded.** When the AI saves a code patch, the cheat also records where it was in its module (`rva`), the code around it (32 bytes before and 48 bytes of whole instructions from the patch on, with the parts that change between builds made wild: RIP-relative and absolute addresses, branch offsets) and the patched instructions as text (`repair` in `aob_patch`, optional, so older trainers still load).
+- **Found again by comparison** (`at_core::repair::find_again`). When a saved code patch's signature no longer matches, or the bytes at the patch differ, the trainer compares the old code with the new: every place within 64 KB of the old address, and every place where runs of the old bytes appear. A place is taken only when it matches at least 75% of the old code's known bytes, beats the runner-up by 10 points, and the instructions at the patch have the same shape as the ones it replaced. Patches that jump or refer to other code are never moved. Older cheats without recorded code fall back to their signature as the old code, if it has at least 16 known bytes.
+- **The player decides.** A patch found again goes into the cheat table marked with how alike the code is, but the saved trainer keeps the old one until the player switches it on, checks it in game and presses **Keep**. Keep saves the new signature, bytes and recorded code, and the game's new exe size, after copying the trainer to `<id>.json.bak`.
+- **The AI tries next.** Patches that can't be found by comparison are listed under "Stopped Working After an Update", with **Ask AI to Find It Again**. The AI gets what was saved (instructions, old code, old address, bytes, signature) and saves the fixed cheat with `save_cheat` `replaces`, which keeps the cheat's id and hotkey. The agent re-reads the trainer from disk before saving, so a repair the player kept meanwhile isn't lost.
+- Unity and Unreal cheats already find their values by name after updates, so only code patches are repaired this way.
+
 **Built after Phase 3:**
 - The Games page shows the verdict, its reasons and the game's facts, but no longer lists the guard's raw evidence. The guard still gathers and uses it.
 - The Trainer page waits for the game and attaches by itself, like a stand-alone trainer. It finds the game's process in three steps:
@@ -192,7 +199,7 @@ Games fall into two groups by how much the engine tells us about the game's data
 
   A general section covers values that don't match the screen: other types, values stored times 10, 100 or 1000, rounded floats, bars, encrypted values, and writers shared by the player and enemies.
 
-**Trainer profile:** a JSON file with the game identity (name, Steam app id, exe hash, engine) and a list of cheats. Each cheat has one declarative implementation type: `aob_patch`, `unity_field`, `unity_method`, `unreal_field`, `save_edit` and `find_value` are built; `code_hook` and `pointer_path` are planned. Profiles contain no free-form scripts, which keeps them auditable and keeps the guard in control.
+**Trainer profile:** a JSON file with the game identity (name, Steam app id, exe hash, engine) and a list of cheats. Each cheat has one declarative implementation type (an `aob_patch` also records the code around it, to be found again after updates): `aob_patch`, `unity_field`, `unity_method`, `unreal_field`, `save_edit` and `find_value` are built; `code_hook` and `pointer_path` are planned. Profiles contain no free-form scripts, which keeps them auditable and keeps the guard in control.
 
 ## Repo layout
 
@@ -223,7 +230,7 @@ Each phase ends in something that runs on a Windows PC.
 | 4. Unity route (Mode 1) | Mono and IL2CPP: find fields and methods by name through the game's runtime; saved field and method cheats (built) |
 | 5. Unreal route (Mode 1) | UE4 and UE5: find properties by name in the game's reflection data; saved property cheats (built) |
 | 6. Script and dynamic engines (Mode 2) | Godot, GameMaker, RPG Maker, Ren'Py, .NET/XNA: values found again each session with engine-aware scans, and save-file editing with backups (built) |
-| 7. Hardening and reach | One pull request each: 7a 32-bit code patches (built), 7b auto-repair after game updates, 7c `.CT` import/export, 7d in-game overlay. Code signing: TODO (no certificate or Azure Trusted Signing chosen yet) |
+| 7. Hardening and reach | One pull request each: 7a 32-bit code patches (built), 7b auto-repair after game updates (built), 7c `.CT` import/export, 7d in-game overlay. Code signing: TODO (no certificate or Azure Trusted Signing chosen yet) |
 | 8. Shared trainer library | Players upload trainers and download the ones for their game (see [Shared trainer library](#shared-trainer-library-phase-8)). Designed, not started |
 
 Work starts with Phases 0 to 2, with a stop at the end of each phase to try the build on Windows.
@@ -258,6 +265,7 @@ Proposed after Phase 3 and kept for after Mode 1. (Reading values from screensho
   - Phase 4: one Unity Mono game and one Unity IL2CPP game: `unity_search` finds the gold or health field, `unity_field` reads the value shown in game, a saved `unity_field` cheat holds it after a scene change and after restarting the game, and a saved `unity_method` cheat (such as skipping TakeDamage) works after a restart.
   - Phase 6: real saves of an RPG Maker MV or MZ game, an RPG Maker VX Ace game, a Godot game, a GameMaker game and a Ren'Py game: `find_saves` lists the save, `read_save` shows gold or a variable, an edit loads in game, Undo puts the file back, and a saved `save_edit` applies to a newer save another day. A `find_value` cheat in a Godot or GameMaker game is found again after a restart with one or two numbers typed.
   - Phase 7a: a 32-bit single-player game: the AI finds what writes a value, the NOP patch works, and the saved cheat works after a restart.
+  - Phase 7b: a game saved before an update (Steam's beta branches, or an older build from the depot): a saved code patch that stops matching after the update is found again and works after Keep; one that isn't is fixed by the AI with `replaces`.
   - Phase 5: one UE4 game and one UE5 game: the trainer finds the name table, object array and GWorld (`ue_search` answers within a few seconds), `ue_field` reads a value shown in game through a path from the world, and a saved `unreal_field` cheat holds it after a level load, after respawning and after restarting the game.
 
 ## Limits and risks

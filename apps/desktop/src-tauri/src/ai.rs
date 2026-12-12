@@ -24,7 +24,7 @@ use tauri::{AppHandle, Emitter as _, Manager, State};
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 
 use crate::buildlog::BuildLog;
-use crate::trainer::{EntryView, Live, TrainerState};
+use crate::trainer::{BrokenCheat, EntryView, Live, TrainerState};
 
 type Res<T> = Result<T, String>;
 
@@ -532,17 +532,41 @@ fn run_for(ai: &AiState, trainer: &TrainerState) -> Res<Arc<Run>> {
 }
 
 /// Start a new hunt on the attached game, replacing any earlier one.
+/// A saved cheat for the AI to find again after a game update.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepairTarget {
+    profile_id: String,
+    cheat_id: String,
+}
+
 #[tauri::command]
 pub fn agent_start(
     app: AppHandle,
     ai: State<'_, AiState>,
     trainer: State<'_, TrainerState>,
     goal: String,
+    repair: Option<RepairTarget>,
 ) -> Res<AgentView> {
     let live = trainer.live()?;
     if goal.trim().is_empty() {
         return Err("Say which cheat you want first.".into());
     }
+    // Repairing a cheat works on the trainer it is saved in.
+    let repairing = match &repair {
+        Some(r) => {
+            let profile = ai.profiles.load(&r.profile_id)?;
+            let cheat = profile
+                .cheats
+                .iter()
+                .find(|c| c.id == r.cheat_id)
+                .ok_or("That cheat is no longer in the trainer.")?;
+            let kickoff = at_agent::prompt::repair_kickoff(cheat)
+                .ok_or("Only code patches can be found again by the AI.")?;
+            Some((profile, kickoff))
+        }
+        None => None,
+    };
     let kind = ai
         .settings
         .lock()
@@ -557,11 +581,17 @@ pub fn agent_start(
         old.tools.revert_test_patches();
     }
     // New cheats join the game's saved trainer, if it has one.
-    let profile = ai
-        .profiles
-        .list()
-        .into_iter()
-        .find(|p| p.matches(&live.identity))
+    let (profile, kickoff) = match repairing {
+        Some((p, k)) => (Some(p), Some(k)),
+        None => (None, None),
+    };
+    let profile = profile
+        .or_else(|| {
+            ai.profiles
+                .list()
+                .into_iter()
+                .find(|p| p.matches(&live.identity))
+        })
         .unwrap_or_else(|| {
             Profile::new(
                 live.game.clone(),
@@ -638,8 +668,54 @@ pub fn agent_start(
         log,
     });
     *ai.run.lock().unwrap() = Some(Arc::clone(&run));
-    run.spawn(at_agent::prompt::kickoff(&goal))?;
+    run.spawn(kickoff.unwrap_or_else(|| at_agent::prompt::kickoff(&goal)))?;
     Ok(view)
+}
+
+/// Code patches the trainer couldn't find again after a game update.
+#[tauri::command]
+pub fn repair_broken(trainer: State<'_, TrainerState>) -> Res<Vec<BrokenCheat>> {
+    Ok(trainer.live()?.broken.lock().unwrap().clone())
+}
+
+/// Keep a code patch that was found again after a game update: save it in
+/// the trainer in place of the old one, after backing the trainer up.
+#[tauri::command]
+pub fn repair_keep(
+    ai: State<'_, AiState>,
+    trainer: State<'_, TrainerState>,
+    entry: u32,
+) -> Res<Vec<EntryView>> {
+    let live = trainer.live()?;
+    let pending = live
+        .repairs
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.entry == entry)
+        .cloned()
+        .ok_or("That cheat has no repair waiting.")?;
+    let mut profile = ai.profiles.load(&pending.profile_id)?;
+    let old = profile
+        .cheats
+        .iter()
+        .find(|c| c.id == pending.cheat_id)
+        .cloned()
+        .ok_or("That cheat is no longer in the trainer.")?;
+    let new = at_core::profile::Cheat {
+        implementation: pending.implementation.clone(),
+        ..old
+    };
+    profile.replace_cheat(&pending.cheat_id, new)?;
+    // The trainer now matches this version of the game.
+    if live.game.exe_size.is_some() {
+        profile.game.exe_size = live.game.exe_size;
+    }
+    ai.profiles.backup(&profile.id)?;
+    ai.profiles.save(&profile)?;
+    live.repairs.lock().unwrap().retain(|r| r.entry != entry);
+    live.forget_note(entry);
+    Ok(live.table_view())
 }
 
 /// A follow-up message from the player.

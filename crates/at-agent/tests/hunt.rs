@@ -314,7 +314,10 @@ async fn a_scripted_hunt_saves_a_working_cheat() {
     let cheat = &saved[0].cheats[0];
     assert_eq!(cheat.id, "infinite-gold");
     let Implementation::AobPatch {
-        original, patched, ..
+        original,
+        patched,
+        repair,
+        ..
     } = &cheat.implementation
     else {
         panic!("not a code patch");
@@ -323,6 +326,10 @@ async fn a_scripted_hunt_saves_a_working_cheat() {
         (original.as_str(), patched.as_str()),
         ("29 41 10", "90 90 90")
     );
+    // What it needs to be found again after an update is recorded too.
+    let repair = repair.as_ref().expect("repair info");
+    assert_eq!(repair.rva, CODE - BASE);
+    assert_eq!(repair.instruction, "sub [rcx+0x10], eax");
     assert_eq!(
         cheat
             .resolve(&*game.mem, &game.modules().unwrap(), &Engines::default())
@@ -409,4 +416,112 @@ async fn refusals_run_no_tools_and_stay_out_of_history() {
         agent.send("more".into(), &cancel).await,
         FinishReason::Stopped
     );
+}
+
+/// After a game update the trainer couldn't find a saved patch: the AI gets
+/// the repair brief, finds the code again and saves the fixed cheat in the
+/// old one's place, keeping its id and hotkey.
+#[tokio::test]
+async fn a_scripted_repair_replaces_the_broken_cheat() {
+    let game = Arc::new(FakeGame::new());
+    let player = Arc::new(Player {
+        mem: Arc::clone(&game.mem),
+        consents: AtomicUsize::new(0),
+        asks: Mutex::new(Vec::new()),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(dir.path());
+    let mut profile = Profile::new(
+        ProfileGame {
+            name: "Dummy".into(),
+            steam_app_id: None,
+            exe: "dummy.exe".into(),
+            exe_size: None,
+            engine: Some("Native".into()),
+        },
+        Some("anthropic/scripted".into()),
+    );
+    // Saved against the old build: its signature matches nothing now.
+    profile
+        .add_cheat(at_core::profile::Cheat {
+            id: String::new(),
+            name: "Infinite Gold".into(),
+            description: "Spending gold costs nothing.".into(),
+            hotkey: Some("Ctrl+F1".into()),
+            implementation: Implementation::AobPatch {
+                module: "dummy.exe".into(),
+                pattern: "29 41 18 C3 CC".into(),
+                offset: 0,
+                original: "29 41 18".into(),
+                patched: "90 90 90".into(),
+                repair: None,
+            },
+        })
+        .unwrap();
+    store.save(&profile).unwrap();
+    let old = profile.cheats[0].clone();
+    assert!(
+        old.resolve(&*game.mem, &game.modules().unwrap(), &Engines::default())
+            .is_err()
+    );
+
+    let emit: at_agent::tools::Emitter = Arc::new(|_| {});
+    let tools = Arc::new(Tools::new(
+        game.clone(),
+        player.clone(),
+        ProfileStore::new(dir.path()),
+        profile,
+        Arc::clone(&emit),
+    ));
+    let code_at = format!("0x{CODE:X}");
+    let fixed = json!({
+        "name": "Infinite Gold", "module": "dummy.exe", "pattern": "29 41 10 C3 CC",
+        "offset": 0, "patched_bytes": "90 90 90", "replaces": "infinite-gold"
+    });
+    let mut wrong = fixed.clone();
+    wrong["replaces"] = json!("no-such-cheat");
+    let script = Arc::new(Script {
+        replies: Mutex::new(VecDeque::from(vec![
+            call(
+                1,
+                "aob_scan",
+                json!({"pattern": "29 41 ??", "module": "dummy.exe"}),
+            ),
+            call(2, "make_signature", json!({"address": code_at})),
+            call(3, "save_cheat", wrong),
+            call(4, "save_cheat", fixed),
+            say("Infinite Gold works again."),
+        ])),
+        seen: Mutex::new(Vec::new()),
+    });
+    let kickoff = at_agent::prompt::repair_kickoff(&old).unwrap();
+    assert!(kickoff.contains("replaces \"infinite-gold\""));
+    let mut agent = Agent::new(script.clone(), tools, &game.info(), emit);
+    let reason = agent.send(kickoff, &Cancel::default()).await;
+    assert_eq!(reason, FinishReason::Done);
+
+    let m = agent.messages();
+    let r = |i: usize| results(&m[2 * i]);
+    assert!(r(1)[0].0.contains("dummy.exe+0x100"), "{:?}", r(1));
+    let (bad, is_error) = &r(3)[0];
+    assert!(*is_error && bad.contains("no-such-cheat"), "{bad}");
+    assert!(r(4)[0].0.starts_with("Saved “Infinite Gold”"), "{:?}", r(4));
+
+    // Still one cheat, with its id and hotkey, and it applies in the new build.
+    let saved = store.load(&old_profile_id(&store)).unwrap();
+    assert_eq!(saved.cheats.len(), 1);
+    let cheat = &saved.cheats[0];
+    assert_eq!(cheat.id, "infinite-gold");
+    assert_eq!(cheat.hotkey.as_deref(), Some("Ctrl+F1"));
+    assert_eq!(
+        cheat
+            .resolve(&*game.mem, &game.modules().unwrap(), &Engines::default())
+            .unwrap()
+            .address(),
+        CODE
+    );
+}
+
+fn old_profile_id(store: &ProfileStore) -> String {
+    store.list()[0].id.clone()
 }
