@@ -53,6 +53,7 @@ pub(crate) trait Target: MemorySource + Send + 'static {
     /// writing instruction, with how often it wrote.
     fn watch_writes(
         &self,
+        _wow64: bool,
         _addr: u64,
         _size: usize,
         _duration: Duration,
@@ -237,9 +238,15 @@ impl Session {
         cancel: &AtomicBool,
     ) -> Result<Vec<Writer>, String> {
         self.inner.check_alive()?;
-        if self.inner.info.arch != "x64" {
-            return Err("Finding what writes a value works only for 64-bit games for now.".into());
-        }
+        let wow64 = match self.inner.info.arch.as_str() {
+            "x64" => false,
+            "x86" => true,
+            other => {
+                return Err(format!(
+                    "Finding what writes a value works for x64 and x86 games, not {other}."
+                ));
+            }
+        };
         let _one_at_a_time = self
             .inner
             .watching
@@ -248,7 +255,7 @@ impl Session {
         let hits = self
             .inner
             .target
-            .watch_writes(addr, size, duration, cancel)?;
+            .watch_writes(wow64, addr, size, duration, cancel)?;
         let modules = self.inner.target.modules().unwrap_or_default();
         Ok(hits
             .into_iter()
@@ -364,6 +371,8 @@ pub(crate) mod tests {
         pub mem: FakeMemory,
         pub alive: Arc<AtomicBool>,
         pub anticheat: Arc<AtomicBool>,
+        /// Whether the last watch was asked for as a WOW64 (32-bit) one.
+        pub wow64: Arc<AtomicBool>,
     }
 
     impl MemorySource for FakeTarget {
@@ -387,13 +396,15 @@ pub(crate) mod tests {
         }
         fn watch_writes(
             &self,
+            wow64: bool,
             addr: u64,
             _size: usize,
             _duration: Duration,
             _cancel: &AtomicBool,
         ) -> Result<Vec<(u64, u32)>, String> {
-            // `sub [rcx], eax` at CODE+2 wrote GOLD three times.
+            // `mov [rcx], eax` at CODE+2 wrote GOLD three times.
             assert_eq!(addr, GOLD);
+            self.wow64.store(wow64, Ordering::SeqCst);
             Ok(vec![(CODE + 4, 3)])
         }
 
@@ -413,12 +424,17 @@ pub(crate) mod tests {
         alive: Arc<AtomicBool>,
         anticheat: Arc<AtomicBool>,
         stops: Arc<Mutex<Vec<StopReason>>>,
+        wow64: Arc<AtomicBool>,
     }
 
     const GOLD: u64 = 0x1000;
     const CODE: u64 = 0x2000;
 
     fn harness() -> Harness {
+        harness_for("x64")
+    }
+
+    fn harness_for(arch: &str) -> Harness {
         let mem = FakeMemory::new();
         mem.add_region(GOLD, 500u32.to_le_bytes().to_vec(), true, false);
         // sub eax, ecx ; mov [rcx], eax
@@ -427,16 +443,18 @@ pub(crate) mod tests {
         let anticheat = Arc::new(AtomicBool::new(false));
         let stops = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&stops);
+        let wow64 = Arc::new(AtomicBool::new(false));
         let target = FakeTarget {
             mem,
             alive: Arc::clone(&alive),
             anticheat: Arc::clone(&anticheat),
+            wow64: Arc::clone(&wow64),
         };
         let info = SessionInfo {
             pid: 1,
             name: "game.exe".into(),
             path: "C:/game/game.exe".into(),
-            arch: "x64".into(),
+            arch: arch.into(),
             game: "Game".into(),
             verdict: Verdict::Allowed,
         };
@@ -450,6 +468,7 @@ pub(crate) mod tests {
             alive,
             anticheat,
             stops,
+            wow64,
         }
     }
 
@@ -505,6 +524,7 @@ pub(crate) mod tests {
         let loc = Locator {
             base: slot,
             hops: vec![8],
+            pointer_size: 8,
             guard: None,
             checks: Vec::new(),
         };
@@ -568,6 +588,28 @@ pub(crate) mod tests {
         assert_eq!(w[0].address, CODE + 2);
         assert_eq!(w[0].count, 3);
         assert_eq!(w[0].instruction.as_ref().unwrap().text, "mov [rcx], eax");
+        assert!(!h.wow64.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn find_writers_watches_32_bit_games_through_wow64() {
+        let h = harness_for("x86");
+        let cancel = AtomicBool::new(false);
+        let w = h
+            .session
+            .find_writers(GOLD, 4, Duration::ZERO, &cancel)
+            .unwrap();
+        assert!(h.wow64.load(Ordering::SeqCst));
+        // The same bytes decode as 32-bit code.
+        assert_eq!(w[0].address, CODE + 2);
+        assert_eq!(w[0].instruction.as_ref().unwrap().text, "mov [ecx], eax");
+
+        let arm = harness_for("arm64");
+        let err = arm
+            .session
+            .find_writers(GOLD, 4, Duration::ZERO, &cancel)
+            .unwrap_err();
+        assert!(err.contains("arm64"));
     }
 
     #[test]

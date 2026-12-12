@@ -23,6 +23,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: i686-pc-windows-msvc
 
       - uses: Swatinem/rust-cache@v2
 
@@ -47,8 +48,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # A 32-bit dummy game, so the WOW64 find-what-writes test runs too.
+      - name: Build 32-bit dummy game
+        run: cargo build -p dummy-game --target i686-pc-windows-msvc
+
       - name: Tests
         run: cargo test --workspace
+        env:
+          DUMMY_GAME_X86: ${{ github.workspace }}\target\i686-pc-windows-msvc\debug\dummy-game.exe
 
   bundle:
     name: Installer (Windows)

@@ -942,6 +942,7 @@ impl<'a> Runtime<'a> {
                         locator = Locator {
                             base: obj + u64::from(offset),
                             hops: Vec::new(),
+                            pointer_size: 8,
                             guard: Some((obj, read_u64(self.exec, obj)?)),
                             checks: Vec::new(),
                         };
@@ -979,6 +980,7 @@ impl<'a> Runtime<'a> {
                 locator = Locator {
                     base: obj + u64::from(offset),
                     hops: Vec::new(),
+                    pointer_size: 8,
                     guard: Some((obj, read_u64(self.exec, obj)?)),
                     checks: Vec::new(),
                 };

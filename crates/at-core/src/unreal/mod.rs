@@ -1435,6 +1435,7 @@ impl<'a> Unreal<'a> {
                 let locator = Locator {
                     base: slot,
                     hops: vec![0],
+                    pointer_size: 8,
                     guard: None,
                     checks: vec![Check {
                         hop: 0,
@@ -1470,6 +1471,7 @@ impl<'a> Unreal<'a> {
                 let locator = Locator {
                     base: obj,
                     hops: Vec::new(),
+                    pointer_size: 8,
                     guard: Some((obj + OBJ_CLASS, actual)),
                     checks: Vec::new(),
                 };

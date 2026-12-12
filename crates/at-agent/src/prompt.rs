@@ -46,7 +46,7 @@ Writers are often shared: one instruction may update the player's and the enemie
 that enemies still take damage; if not, look for a writer used only for the player, or compare the struct around it.
 
 # Engine notes
-{notes}
+{notes}{bitness}
 
 # Rules
 - Single-player only. Never help with online play, anti-cheat, multiplayer advantages, or paid or server-stored currencies; \
@@ -62,6 +62,7 @@ if the player asks, say Anything Trainer doesn't do that.
         arch = game.arch,
         engine = game.engine,
         notes = engine_notes(&game.engine),
+        bitness = bitness_note(&game.arch),
         route = match kind_of(&game.engine) {
             EngineKind::UnityMono | EngineKind::UnityIl2cpp | EngineKind::Unity => {
                 format!("{UNITY_ROUTE}\n\n")
@@ -106,6 +107,17 @@ fn kind_of(label: &str) -> EngineKind {
 
 /// How the engine named by `label` (an [`EngineKind`] label, possibly
 /// followed by a version) stores values, and what that means for the hunt.
+/// A note for 32-bit games, after the engine notes.
+fn bitness_note(arch: &str) -> &'static str {
+    if arch == "x86" {
+        "\n- 32-bit game: the scan route works as usual (find_writers, patch_code, make_signature, save_cheat). \
+Instructions use 32-bit registers (eax, ecx) and pointers are 4 bytes. Fields under the Unity and Unreal \
+routes can't be read in 32-bit games, so use the scan route."
+    } else {
+        ""
+    }
+}
+
 pub fn engine_notes(label: &str) -> &'static str {
     match kind_of(label) {
         EngineKind::UnityIl2cpp => UNITY_COMMON_IL2CPP,
@@ -287,5 +299,12 @@ mod tests {
         let prompt = system(&game);
         assert!(prompt.contains("GDScript numbers are 64-bit"));
         assert!(!prompt.contains("Ruby"));
+        assert!(!prompt.contains("32-bit game:"));
+        let old = GameInfo {
+            arch: "x86".into(),
+            engine: "Native".into(),
+            ..game
+        };
+        assert!(system(&old).contains("32-bit game: the scan route works"));
     }
 }

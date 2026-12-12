@@ -56,6 +56,11 @@ pub struct Locator {
     pub base: u64,
     /// For each hop: read a pointer at the current address, then add this.
     pub hops: Vec<u64>,
+    /// Size of the pointers `hops` reads: 8 in 64-bit games, 4 in 32-bit
+    /// ones. `guard` and `checks` always compare 8 bytes; only the 64-bit
+    /// engine routes use them.
+    #[serde(skip_serializing_if = "is_eight")]
+    pub pointer_size: u8,
     /// Only follow the chain while this 8-byte value is at this address,
     /// such as an object's class pointer, so a freed object is never written.
     pub guard: Option<(u64, u64)>,
@@ -79,6 +84,7 @@ impl Locator {
         Locator {
             base: addr,
             hops: Vec::new(),
+            pointer_size: 8,
             guard: None,
             checks: Vec::new(),
         }
@@ -93,7 +99,7 @@ impl Locator {
         }
         let mut addr = self.base;
         for (i, hop) in self.hops.iter().enumerate() {
-            let p = read_u64(mem, addr)?;
+            let p = read_ptr(mem, addr, self.pointer_size)?;
             if p == 0 {
                 return Err("A pointer on the way to the value is empty right now.".into());
             }
@@ -114,6 +120,21 @@ pub fn read_u64(mem: &dyn MemorySource, addr: u64) -> Result<u64, String> {
     let mut b = [0u8; 8];
     mem.read(addr, &mut b)?;
     Ok(u64::from_le_bytes(b))
+}
+
+/// A pointer of `size` bytes: 4 in 32-bit games, otherwise 8.
+pub fn read_ptr(mem: &dyn MemorySource, addr: u64, size: u8) -> Result<u64, String> {
+    if size == 4 {
+        let mut b = [0u8; 4];
+        mem.read(addr, &mut b)?;
+        Ok(u64::from(u32::from_le_bytes(b)))
+    } else {
+        read_u64(mem, addr)
+    }
+}
+
+fn is_eight(n: &u8) -> bool {
+    *n == 8
 }
 
 /// Readable memory of a process. Every method may be called from many threads.
@@ -211,6 +232,7 @@ mod tests {
         let chain = Locator {
             base: 0x1000,
             hops: vec![0x18, 0x10],
+            pointer_size: 8,
             guard: None,
             checks: Vec::new(),
         };
@@ -220,6 +242,7 @@ mod tests {
         let guarded = Locator {
             base: 0x2018,
             hops: vec![0x10],
+            pointer_size: 8,
             guard: Some((0x2000, 0xC1A55)),
             checks: Vec::new(),
         };
@@ -239,5 +262,44 @@ mod tests {
         assert!(checked.resolve(&mem).unwrap_err().contains("different"));
         mem.poke(0x1000, &0u64.to_le_bytes());
         assert!(chain.resolve(&mem).unwrap_err().contains("empty"));
+    }
+
+    #[test]
+    fn locators_read_4_byte_pointers_in_32_bit_games() {
+        let mem = FakeMemory::new();
+        // "game.exe"+0x40 holds a 4-byte pointer to an object whose +0x8
+        // points to the player; gold is at +0x2C. The bytes after each
+        // 4-byte pointer are junk a 64-bit read would pick up.
+        let mut statics = vec![0xEEu8; 0x50];
+        statics[0x40..0x44].copy_from_slice(&0x2000u32.to_le_bytes());
+        mem.add_region(0x40_0000, statics, true, false);
+        let mut obj = vec![0xEEu8; 0x10];
+        obj[0x8..0xC].copy_from_slice(&0x3000u32.to_le_bytes());
+        mem.add_region(0x2000, obj, true, false);
+        mem.add_region(0x3000, vec![0u8; 0x40], true, false);
+
+        let chain = Locator {
+            base: 0x40_0040,
+            hops: vec![0x8, 0x2C],
+            pointer_size: 4,
+            guard: None,
+            checks: Vec::new(),
+        };
+        assert_eq!(chain.resolve(&mem).unwrap(), 0x302C);
+        let wide = Locator {
+            pointer_size: 8,
+            ..chain.clone()
+        };
+        assert_ne!(wide.resolve(&mem).ok(), Some(0x302C));
+        assert!(
+            !serde_json::to_string(&Locator::fixed(1))
+                .unwrap()
+                .contains("pointerSize")
+        );
+        assert!(
+            serde_json::to_string(&chain)
+                .unwrap()
+                .contains("\"pointerSize\":4")
+        );
     }
 }
