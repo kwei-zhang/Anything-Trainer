@@ -3,6 +3,7 @@ import {
   ai,
   inDesktopApp,
   onEvent,
+  overlay,
   profiles,
   repairs,
   trainer,
@@ -12,6 +13,7 @@ import {
   type EntryView,
   type GameReport,
   type MatchView,
+  type OverlaySettings,
   type ProcessInfo,
   type ScanRow,
   type ScanView,
@@ -25,6 +27,7 @@ import { agentStore } from "../agentStore";
 import { AiBuilder, SavedTrainers, type AiRequest } from "./AiBuilder";
 import { WaitingCheats } from "./WaitingCheats";
 import { CheatEngineTable } from "./CheatEngineTable";
+import { hotkeyFromEvent, prettyHotkey } from "../hotkeys";
 
 const VERDICT: Record<string, { tone: string; icon: IconName; name: string }> = {
   allowed: { tone: "allowed", icon: "allowed", name: "Allowed" },
@@ -534,6 +537,7 @@ function Attached({
 
       <AiBuilder game={session.game} navigate={navigate} onCheatSaved={cheatSaved} request={aiRequest} />
       <CheatTable table={table} edit={edit} error={error} />
+      <OverlayControls />
       <BrokenCheats
         broken={broken}
         onRepair={(b) =>
@@ -575,6 +579,82 @@ function Attached({
   );
 }
 
+// ---------- In-game overlay ----------
+
+/** Show or hide the overlay over the game, and set its hotkey. */
+function OverlayControls() {
+  const [settings, setSettings] = useState<OverlaySettings | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    overlay.settings().then(setSettings, (e) => setError(message(e)));
+    // The overlay's hotkey switches it from the game too.
+    const off = onEvent<OverlaySettings>("overlay-changed", setSettings);
+    return () => {
+      off.then((f) => f());
+    };
+  }, []);
+
+  async function change(enabled: boolean, hotkey: string) {
+    setError(null);
+    try {
+      setSettings(await overlay.set(enabled, hotkey));
+    } catch (e) {
+      setError(message(e));
+    }
+  }
+
+  if (!settings) return null;
+  return (
+    <>
+      <h2 className="section-header">In-Game Overlay</h2>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="group">
+        <div className="row">
+          <button
+            role="switch"
+            aria-checked={settings.enabled}
+            aria-label="Show overlay"
+            className="switch"
+            onClick={() => change(!settings.enabled, settings.hotkey)}
+          />
+          <div className="row-text">
+            <div className="row-title">Show Overlay Over the Game</div>
+            <div className="row-detail">Lists your cheats and hotkeys in the game's corner while the game is in front.</div>
+          </div>
+          <button
+            className={`button small hotkey${capturing ? " capturing" : ""}`}
+            aria-label={`Overlay hotkey ${prettyHotkey(settings.hotkey)}. Change`}
+            onClick={() => setCapturing(true)}
+            onBlur={() => setCapturing(false)}
+            onKeyDown={(ev) => {
+              if (!capturing) return;
+              ev.preventDefault();
+              if (ev.key === "Escape") return setCapturing(false);
+              const hk = hotkeyFromEvent(ev);
+              if (hk) {
+                setCapturing(false);
+                change(settings.enabled, hk);
+              }
+            }}
+          >
+            {capturing ? "Press keys…" : prettyHotkey(settings.hotkey)}
+          </button>
+        </div>
+      </div>
+      <p className="footnote">
+        The hotkey shows and hides the overlay from inside the game. Clicks go through it to the game. Games in
+        exclusive fullscreen cover it: switch the game to borderless or windowed mode to see it.
+      </p>
+    </>
+  );
+}
+
 // ---------- Cheat table ----------
 
 /** Saved code patches the game update moved too far to find by comparison. */
@@ -605,26 +685,6 @@ function BrokenCheats({ broken, onRepair }: { broken: BrokenCheat[]; onRepair: (
       </p>
     </>
   );
-}
-
-function prettyHotkey(h: string): string {
-  return h
-    .split("+")
-    .map((t) => {
-      const l = t.toLowerCase();
-      if (l === "control" || l === "ctrl") return "Ctrl";
-      if (l === "shift") return "Shift";
-      if (l === "alt") return "Alt";
-      if (l === "super" || l === "meta") return "Win";
-      return t.replace(/^Key([A-Z])$/i, "$1").replace(/^Digit(\d)$/i, "$1");
-    })
-    .join("+");
-}
-
-function hotkeyFromEvent(e: React.KeyboardEvent): string | null {
-  if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return null;
-  const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Super"].filter(Boolean);
-  return [...mods, e.code].join("+");
 }
 
 function CheatTable({

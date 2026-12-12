@@ -56,6 +56,18 @@ pub(crate) struct Live {
     pub(crate) broken: Mutex<Vec<BrokenCheat>>,
 }
 
+impl Live {
+    /// The cheat in the table that uses hotkey `s`.
+    pub(crate) fn hotkey_user(&self, s: Shortcut) -> Option<String> {
+        let table = self.table.lock().unwrap();
+        table
+            .entries
+            .iter()
+            .find(|e| e.hotkey == Some(s))
+            .map(|e| e.label.clone())
+    }
+}
+
 /// A saved code patch found in a new place after a game update. It is in
 /// the cheat table, but the saved trainer still has the old one until the
 /// player keeps it.
@@ -541,6 +553,7 @@ pub async fn attach_to_process(
                         message: reason.message(),
                     },
                 );
+                crate::overlay::toast(&handle, reason.message());
                 // Clean up on another thread: we may be inside the session's own stop.
                 let handle = handle.clone();
                 std::thread::spawn(move || {
@@ -572,6 +585,7 @@ pub async fn attach_to_process(
         root: live.root.display().to_string(),
     };
     *state.live.lock().unwrap() = Some(live);
+    crate::overlay::register_hotkey(&app);
     Ok(view)
 }
 
@@ -883,6 +897,11 @@ fn set_hotkey(app: &AppHandle, live: &Live, id: u32, hotkey: Option<String>) -> 
                 .map_err(|e| format!("'{h}' isn't a usable hotkey ({e})."))
         })
         .transpose()?;
+    if let Some(s) = shortcut
+        && app.state::<crate::overlay::OverlayState>().shortcut() == Some(s)
+    {
+        return Err(format!("{} shows and hides the overlay.", s.into_string()));
+    }
     // Registering may wait on the main thread, which also delivers hotkey
     // presses that lock the table, so never hold the lock across it.
     let old = {
@@ -1543,7 +1562,7 @@ pub fn find_value_reset(state: State<'_, TrainerState>, key: String) -> Res<()> 
 
 /// Global hotkey pressed: toggle the matching entry.
 pub fn on_hotkey(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) {
-    if state != ShortcutState::Pressed {
+    if state != ShortcutState::Pressed || crate::overlay::on_hotkey(app, shortcut) {
         return;
     }
     let Ok(live) = app.state::<TrainerState>().live() else {
@@ -1555,10 +1574,16 @@ pub fn on_hotkey(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) {
             .entries
             .iter()
             .find(|e| e.hotkey.is_some_and(|h| h.id() == shortcut.id()))
-            .map(|e| (e.id, e.active()))
+            .map(|e| (e.id, e.active(), e.label.clone()))
     };
-    if let Some((id, active)) = entry {
+    if let Some((id, active, label)) = entry {
         let result = live.set_active(id, !active);
+        let note = match &result {
+            Ok(()) if active => format!("{label}: off"),
+            Ok(()) => format!("{label}: on"),
+            Err(e) => format!("{label}: {e}"),
+        };
+        crate::overlay::toast(app, note);
         let _ = app.emit("table-changed", result.err());
     }
 }

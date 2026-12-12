@@ -493,6 +493,67 @@ fn u32_at(b: &[u8], off: usize) -> u32 {
 }
 
 /// Remote "address:port" of the process's connections to other machines.
+/// The visible top-level windows of `pid`, and whether one of the
+/// process's windows is in front.
+pub(crate) fn windows_of(pid: u32) -> (Vec<crate::window::Candidate>, bool) {
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GW_OWNER, GetClientRect, GetForegroundWindow, GetWindow,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    };
+    use windows::core::BOOL;
+
+    unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
+        // SAFETY: `list` is the Vec passed to EnumWindows below, alive for the call.
+        unsafe { (*(list.0 as *mut Vec<HWND>)).push(hwnd) };
+        BOOL(1)
+    }
+    let owner_of = |hwnd: HWND| {
+        let mut owner = 0u32;
+        // SAFETY: plain query of a window handle.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) };
+        owner
+    };
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only pushes into `all`, which outlives the call.
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut all as *mut Vec<HWND> as isize)) };
+    let mut out = Vec::new();
+    for hwnd in all {
+        // SAFETY: queries of window handles; a window closing meanwhile only
+        // makes them fail.
+        unsafe {
+            if owner_of(hwnd) != pid
+                || !IsWindowVisible(hwnd).as_bool()
+                || GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid())
+            {
+                continue;
+            }
+            let mut client = RECT::default();
+            if GetClientRect(hwnd, &mut client).is_err() {
+                continue;
+            }
+            let mut origin = POINT::default();
+            if !ClientToScreen(hwnd, &mut origin).as_bool() {
+                continue;
+            }
+            out.push(crate::window::Candidate {
+                rect: crate::window::WindowRect {
+                    x: origin.x,
+                    y: origin.y,
+                    width: (client.right - client.left).max(0) as u32,
+                    height: (client.bottom - client.top).max(0) as u32,
+                },
+                minimized: IsIconic(hwnd).as_bool(),
+            });
+        }
+    }
+    // SAFETY: plain query.
+    let front = unsafe { GetForegroundWindow() };
+    let foreground = !front.is_invalid() && owner_of(front) == pid;
+    (out, foreground)
+}
+
 pub(crate) fn remote_connections(pid: u32) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(t) = tcp_table(AF_INET) {

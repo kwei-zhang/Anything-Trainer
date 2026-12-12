@@ -5,6 +5,7 @@ import GamesPage from "./pages/GamesPage";
 import TrainerPage from "./pages/TrainerPage";
 import ProvidersPage from "./pages/ProvidersPage";
 import AboutPage from "./pages/AboutPage";
+import { OverlayView } from "./pages/OverlayView";
 
 /** What every page receives: the last checked game, and navigation. */
 export interface PageProps {
@@ -41,6 +42,12 @@ const GROUPS: { title: string; pages: PageDef[] }[] = [
 const ALL_PAGES = GROUPS.flatMap((g) => g.pages);
 
 export default function App() {
+  // The overlay window loads the same page with #overlay.
+  if (window.location.hash === "#overlay") return <OverlayView />;
+  return <MainWindow />;
+}
+
+function MainWindow() {
   const [pageId, setPageId] = useState("games");
   const [sidebarVisible, setSidebarVisible] = useState(true);
   const [report, setReport] = useState<GameReport | null>(null);

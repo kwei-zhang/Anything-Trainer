@@ -417,6 +417,50 @@ export async function onEvent<T>(name: string, handler: (payload: T) => void): P
   return listen<T>(name, (e) => handler(e.payload));
 }
 
+// ---------- In-game overlay (src-tauri/src/overlay.rs) ----------
+
+export interface OverlaySettings {
+  enabled: boolean;
+  /** Shows or hides the overlay, like "Ctrl+Shift+KeyO". */
+  hotkey: string;
+}
+
+let overlayMock: OverlaySettings = { enabled: true, hotkey: "Ctrl+Shift+KeyO" };
+
+export const overlay = {
+  settings: () => call<OverlaySettings>("overlay_settings", {}, () => overlayMock),
+  set: (enabled: boolean, hotkey: string) =>
+    call<OverlaySettings>("overlay_set", { enabled, hotkey }, () => {
+      overlayMock = { enabled, hotkey };
+      mockEmit("overlay-changed", overlayMock);
+      return overlayMock;
+    }),
+};
+
+/** Browser preview of the overlay page: a game with a few cheats. */
+export function seedOverlayDemo() {
+  if (inDesktopApp || mock.session) return;
+  const root = MOCK_REPORTS[0].identity.root;
+  mock.attach(root, mock.processes(root)[0].pid);
+  const cheats: [string, string, "value" | "patch", string][] = [
+    ["Infinite Gold", "Ctrl+F1", "patch", ""],
+    ["Health", "Ctrl+F2", "value", "f32"],
+    ["No Reload", "Alt+Numpad1", "patch", ""],
+    ["Move Speed", "", "value", "f32"],
+  ];
+  for (const [label, hotkey, kind, type] of cheats) {
+    const table =
+      kind === "value"
+        ? mock.add(label, "0x1E4A2C40", "value", type as ValueType, null)
+        : mock.add(label, "0x7FF6A01A2B30", "patch", null, "90 90 90");
+    const e = table[table.length - 1];
+    mock.update(e.id, (x) => {
+      x.hotkey = hotkey || null;
+      x.active = label !== "Move Speed";
+    });
+  }
+}
+
 // ---------- AI providers, the trainer builder and saved trainers (src-tauri/src/ai.rs) ----------
 
 export type ProviderKind = "anthropic" | "openAi" | "gemini" | "deepSeek" | "compatible";

@@ -2,6 +2,7 @@
 
 mod ai;
 mod buildlog;
+mod overlay;
 mod trainer;
 
 use std::path::PathBuf;
@@ -71,6 +72,8 @@ pub fn run() {
             app.manage(SteamClient::new(cache));
             let config = app.path().app_config_dir()?;
             let data = app.path().app_data_dir()?;
+            app.manage(overlay::OverlayState::load(config.clone()));
+            overlay::start(app.handle());
             app.manage(ai::AiState::load(config, data));
             Ok(())
         })
@@ -126,14 +129,21 @@ pub fn run() {
             ai::ct_add,
             ai::ct_export,
             ai::profile_delete,
+            overlay::overlay_settings,
+            overlay::overlay_set,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Anything-Trainer")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                // Undo every patch before the process ends.
-                trainer::shutdown(app);
-            }
+        .run(|app, event| match event {
+            // Undo every patch before the process ends.
+            tauri::RunEvent::Exit => trainer::shutdown(app),
+            // The overlay window alone doesn't keep the app running.
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } if label == "main" => app.exit(0),
+            _ => {}
         });
 }
 
