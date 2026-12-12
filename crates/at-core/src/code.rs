@@ -170,7 +170,32 @@ fn stable_bytes(decoder: &Decoder<'_>, instr: &Instruction, bytes: &[u8]) -> Vec
     out
 }
 
-fn pattern_text(bytes: &[Option<u8>]) -> String {
+/// Whole instructions from `code`'s start (address `ip`), up to `max`
+/// bytes, with the parts that change between builds and runs wild, as
+/// [`make_signature`] makes them. `None` if the code doesn't decode.
+pub fn stable_code(code: &[u8], ip: u64, arch: &str, max: usize) -> Option<Vec<Option<u8>>> {
+    let mut decoder = Decoder::with_ip(bitness(arch), code, ip, DecoderOptions::NONE);
+    let mut out: Vec<Option<u8>> = Vec::new();
+    let mut instr = Instruction::default();
+    while decoder.can_decode() && out.len() < max {
+        let start = (decoder.ip() - ip) as usize;
+        decoder.decode_out(&mut instr);
+        let end = start + instr.len();
+        if instr.is_invalid() || end > code.len() {
+            break;
+        }
+        out.extend(stable_bytes(&decoder, &instr, &code[start..end]));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The shape of exactly the instructions in `code`: their bytes with the
+/// moving parts wild. `None` unless `code` decodes to whole instructions.
+pub fn instruction_shape(code: &[u8], ip: u64, arch: &str) -> Option<Vec<Option<u8>>> {
+    stable_code(code, ip, arch, code.len()).filter(|s| s.len() == code.len())
+}
+
+pub(crate) fn pattern_text(bytes: &[Option<u8>]) -> String {
     bytes
         .iter()
         .map(|b| b.map_or("??".to_string(), |b| format!("{b:02X}")))
@@ -283,6 +308,36 @@ mod tests {
     fn signature_gives_up_when_never_unique() {
         let err = make_signature(&CODE, 0x1000, "x64", |_| Ok(3)).unwrap_err();
         assert!(err.contains("isn't unique"), "{err}");
+    }
+
+    #[test]
+    fn stable_code_and_shapes() {
+        let s = stable_code(&CODE, 0x1000, "x64", 64).unwrap();
+        assert_eq!(
+            pattern_text(&s),
+            "29 41 10 48 8B 05 ?? ?? ?? ?? E8 ?? ?? ?? ?? C3 90"
+        );
+        // Stops after the instruction that reaches `max`.
+        assert_eq!(stable_code(&CODE, 0x1000, "x64", 4).unwrap().len(), 10);
+        assert_eq!(
+            instruction_shape(&CODE[..3], 0x1000, "x64").unwrap().len(),
+            3
+        );
+        // Half an instruction has no shape.
+        assert!(instruction_shape(&CODE[..5], 0x1000, "x64").is_none());
+        // NOPs have no moving parts; a call does.
+        assert!(
+            instruction_shape(&[0x90; 3], 0, "x64")
+                .unwrap()
+                .iter()
+                .all(Option::is_some)
+        );
+        assert!(
+            instruction_shape(&CODE[10..15], 0, "x64")
+                .unwrap()
+                .iter()
+                .any(Option::is_none)
+        );
     }
 
     #[test]

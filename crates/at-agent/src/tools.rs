@@ -397,7 +397,8 @@ pub fn specs() -> Vec<ToolSpec> {
                 "pattern": {"type": "string"},
                 "offset": {"type": "integer", "description": "From the pattern's start to the first patched byte (usually 0)."},
                 "patched_bytes": {"type": "string", "description": "Hex bytes written while the cheat is on."},
-                "hotkey": {"type": "string", "description": "Optional suggestion like Ctrl+F1."}
+                "hotkey": {"type": "string", "description": "Optional suggestion like Ctrl+F1."},
+                "replaces": {"type": "string", "description": "Only when repairing a saved cheat after a game update: the id of the cheat this one takes the place of."}
             }, "required": ["name", "module", "pattern", "patched_bytes"]}),
         },
     ]
@@ -1027,6 +1028,10 @@ impl Tools {
         self.undo_test_patches(address, patched.len() as u64)?;
         let mut original = vec![0u8; patched.len()];
         game.memory().read(address, &mut original)?;
+        // What the code around it looks like, to find it again after an update.
+        let repair =
+            at_core::repair::capture(game.memory(), &m, address, patched.len(), &game.info().arch)
+                .ok();
         let cheat = Cheat {
             id: String::new(),
             name: name.clone(),
@@ -1038,16 +1043,37 @@ impl Tools {
                 offset,
                 original: format_hex_bytes(&original),
                 patched: format_hex_bytes(&patched),
+                repair,
             },
         };
         cheat.validate()?;
         cheat.resolve(game.memory(), &modules, &Engines::default())?;
-        self.confirm_and_save(cheat).await
+        let replaces = opt_text(input, "replaces");
+        if let Some(id) = &replaces
+            && !self
+                .profile
+                .lock()
+                .unwrap()
+                .cheats
+                .iter()
+                .any(|c| &c.id == id)
+        {
+            return Err(format!(
+                "The trainer has no cheat with id “{id}” to replace."
+            ));
+        }
+        self.confirm_and_save_as(cheat, replaces).await
     }
 
     /// Ask the player to confirm a tested cheat, then add it to the
     /// trainer and save it.
     async fn confirm_and_save(&self, cheat: Cheat) -> Res<Outcome> {
+        self.confirm_and_save_as(cheat, None).await
+    }
+
+    /// The same, putting the cheat in the place of the one with id
+    /// `replaces` when given.
+    async fn confirm_and_save_as(&self, cheat: Cheat, replaces: Option<String>) -> Res<Outcome> {
         let name = cheat.name.clone();
         let description = cheat.description.clone();
         match self
@@ -1069,7 +1095,15 @@ impl Tools {
         }
         let profile = {
             let mut p = self.profile.lock().unwrap();
-            p.add_cheat(cheat)?;
+            // The trainer may have changed on disk since this run began, such
+            // as a repair the player kept on the Trainer page.
+            if let Ok(on_disk) = self.store.load(&p.id) {
+                *p = on_disk;
+            }
+            match &replaces {
+                Some(id) => p.replace_cheat(id, cheat)?,
+                None => p.add_cheat(cheat)?,
+            }
             p.clone()
         };
         self.store.save(&profile)?;

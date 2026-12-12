@@ -4,8 +4,10 @@ import {
   inDesktopApp,
   onEvent,
   profiles,
+  repairs,
   trainer,
   VALUE_TYPES,
+  type BrokenCheat,
   type Condition,
   type EntryView,
   type GameReport,
@@ -20,7 +22,7 @@ import {
 import type { PageProps } from "../App";
 import { Icon, type IconName } from "../icons";
 import { agentStore } from "../agentStore";
-import { AiBuilder, SavedTrainers } from "./AiBuilder";
+import { AiBuilder, SavedTrainers, type AiRequest } from "./AiBuilder";
 import { WaitingCheats } from "./WaitingCheats";
 
 const VERDICT: Record<string, { tone: string; icon: IconName; name: string }> = {
@@ -435,6 +437,8 @@ function Attached({
   const [scan, setScan] = useState<ScanView | null>(null);
   const [rows, setRows] = useState<ScanRow[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [broken, setBroken] = useState<BrokenCheat[]>([]);
+  const [aiRequest, setAiRequest] = useState<AiRequest | null>(null);
   const polling = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -468,9 +472,17 @@ function Attached({
   /** Put a saved trainer's cheats in the table. */
   const applyTrainer = useCallback(async (id: string) => {
     const result = await profiles.apply(id);
+    const stopped = await repairs.broken();
     setTable(result.table);
+    setBroken(stopped);
     setPendingTick((t) => t + 1);
-    setError(result.problems.length ? `Some cheats couldn't be added. ${result.problems.join(" ")}` : null);
+    // Cheats found again, or that stopped working, have their own place below.
+    const own = [
+      ...result.table.filter((e) => e.repaired !== null).map((e) => e.label),
+      ...stopped.map((b) => b.name),
+    ];
+    const rest = result.problems.filter((p) => !own.some((name) => p.startsWith(`${name}:`)));
+    setError(rest.length ? `Some cheats couldn't be added. ${rest.join(" ")}` : null);
   }, []);
   // Load the game's saved trainers into the table as soon as it's attached.
   useEffect(() => {
@@ -519,8 +531,18 @@ function Attached({
         </div>
       </div>
 
-      <AiBuilder game={session.game} navigate={navigate} onCheatSaved={cheatSaved} />
+      <AiBuilder game={session.game} navigate={navigate} onCheatSaved={cheatSaved} request={aiRequest} />
       <CheatTable table={table} edit={edit} error={error} />
+      <BrokenCheats
+        broken={broken}
+        onRepair={(b) =>
+          setAiRequest((r) => ({
+            id: (r?.id ?? 0) + 1,
+            goal: `Find “${b.name}” again after the game update`,
+            repair: { profileId: b.profileId, cheatId: b.cheatId },
+          }))
+        }
+      />
       <WaitingCheats refresh={pendingTick} onTable={setTable} />
       {MANUAL_TOOLS && (
         <>
@@ -544,6 +566,36 @@ function Attached({
 }
 
 // ---------- Cheat table ----------
+
+/** Saved code patches the game update moved too far to find by comparison. */
+function BrokenCheats({ broken, onRepair }: { broken: BrokenCheat[]; onRepair: (b: BrokenCheat) => void }) {
+  if (broken.length === 0) return null;
+  return (
+    <>
+      <h2 className="section-header">Stopped Working After an Update</h2>
+      <ul className="group list">
+        {broken.map((b) => (
+          <li key={`${b.profileId}/${b.cheatId}`} className="row">
+            <span className="tile offline">
+              <Icon name="bolt" />
+            </span>
+            <div className="row-text">
+              <div className="row-title">{b.name}</div>
+              <div className="row-detail">{b.reason}</div>
+            </div>
+            <button className="button small" onClick={() => onRepair(b)}>
+              Ask AI to Find It Again
+            </button>
+          </li>
+        ))}
+      </ul>
+      <p className="footnote">
+        The AI looks for the same code in the new version of the game and saves the fixed cheat in place of the old
+        one, keeping its hotkey.
+      </p>
+    </>
+  );
+}
 
 function prettyHotkey(h: string): string {
   return h
@@ -640,7 +692,21 @@ function EntryRow({ entry: e, edit }: { entry: EntryView; edit: (f: () => Promis
           {e.location} ·{" "}
           {isValue ? `${typeLabel}${e.held ? ` · holds ${e.held}` : ""}${e.active ? " · frozen" : ""}` : `patch ${e.bytes}`}
         </div>
+        {e.repaired !== null && (
+          <div className="row-detail repaired">
+            {e.repaired}% like the old code. Switch it on and check it works in game, then keep it.
+          </div>
+        )}
       </div>
+      {e.repaired !== null && (
+        <button
+          className="button small primary"
+          title="Save it in the trainer in place of the old one. The old trainer is backed up."
+          onClick={() => edit(() => repairs.keep(e.id))}
+        >
+          Keep
+        </button>
+      )}
       {isValue ? (
         <input
           className="field value-input mono"

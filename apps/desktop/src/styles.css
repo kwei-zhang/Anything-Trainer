@@ -381,6 +381,11 @@ h1.title-only {
   --tone: var(--red);
 }
 
+/* A code patch found again after a game update, until the player keeps it. */
+.row-detail.repaired {
+  color: var(--orange);
+}
+
 .empty-state {
   display: flex;
   flex-direction: column;

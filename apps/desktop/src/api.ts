@@ -331,6 +331,11 @@ export interface EntryView {
   current: string | null;
   /** The value a saved cheat holds while on. */
   held: string | null;
+  /**
+   * A code patch found again after a game update: how alike the new code
+   * is to the old, in percent, until the player keeps it.
+   */
+  repaired: number | null;
 }
 
 export interface MatchView {
@@ -524,8 +529,23 @@ export const ai = {
     call<AiPick>("ai_pick_process", { root, mainExe }, () => mock.aiPick(root)),
 };
 
+/** A saved cheat for the AI to find again after a game update. */
+export interface RepairTarget {
+  profileId: string;
+  cheatId: string;
+}
+
+/** A saved code patch the trainer couldn't find after a game update. */
+export interface BrokenCheat {
+  profileId: string;
+  cheatId: string;
+  name: string;
+  reason: string;
+}
+
 export const agent = {
-  start: (goal: string) => call<AgentView>("agent_start", { goal }, () => aiMock.start(goal)),
+  start: (goal: string, repair: RepairTarget | null = null) =>
+    call<AgentView>("agent_start", { goal, repair }, () => aiMock.start(goal)),
   send: (text: string) => call<void>("agent_send", { text }, () => aiMock.send(text)),
   answer: (id: number, answer: Answer) => call<void>("agent_answer", { id, answer }, () => aiMock.answer(id, answer)),
   stop: () => call<void>("agent_stop", {}, () => aiMock.stop()),
@@ -571,6 +591,11 @@ export const pending = {
   find: (key: string, value: string) =>
     call<FindResult>("find_value_scan", { key, value }, () => pendingMock.find(key, value)),
   resetFind: (key: string) => call<void>("find_value_reset", { key }, () => pendingMock.reset(key)),
+};
+
+export const repairs = {
+  broken: () => call<BrokenCheat[]>("repair_broken", {}, () => aiMock.broken()),
+  keep: (entry: number) => call<EntryView[]>("repair_keep", { entry }, () => aiMock.keep(entry)),
 };
 
 export const profiles = {
@@ -729,6 +754,7 @@ const mock = (() => {
         hotkey: null,
         current: null,
         held: null,
+        repaired: null,
       });
       return this.tableView();
     },
@@ -834,6 +860,9 @@ const aiMock = (() => {
   let stopped = false;
   let agentView: AgentView | null = null;
   const saved: SavedTrainer[] = [];
+  // Preview with ?updated: the game was updated since its trainer was saved.
+  const updated = typeof location !== "undefined" && new URLSearchParams(location.search).has("updated");
+  let broken: BrokenCheat[] = [];
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const emit = (e: AgentEvent) => mockEmit("agent-event", e);
   const say = async (text: string) => {
@@ -995,10 +1024,50 @@ const aiMock = (() => {
       this.stop();
       agentView = null;
     },
-    profiles: () => saved.map((p) => ({ ...p, forAttached: !!mock.session && p.game === mock.session.game })),
+    profiles() {
+      if (updated && mock.session && saved.length === 0) {
+        saved.push({
+          id: "mock-trainer-1765280000",
+          game: mock.session.game,
+          engine: null,
+          cheats: [
+            { id: "infinite-gold", name: "Infinite Gold", description: "Spending gold costs nothing.", hotkey: "Ctrl+F1" },
+            { id: "no-reload", name: "No Reload", description: "Firing doesn't use ammo.", hotkey: "Ctrl+F2" },
+          ],
+          createdWith: "anthropic/claude-opus-5-5",
+          createdAt: 1765280000,
+          forAttached: true,
+        });
+      }
+      return saved.map((p) => ({ ...p, forAttached: !!mock.session && p.game === mock.session.game }));
+    },
     apply(id: string): ApplyView {
       const p = saved.find((t) => t.id === id);
       if (!p) throw "That trainer no longer exists.";
+      if (updated && !mock.tableView().some((e) => e.label === "Infinite Gold")) {
+        const table = mock.add("Infinite Gold", "0x7FF6A01A3F10", "patch", null, "90 90 90");
+        const e = table.find((x) => x.label === "Infinite Gold")!;
+        mock.update(e.id, (x) => {
+          x.repaired = 86;
+          x.hotkey = "Ctrl+F1";
+          x.location = "Found again after a game update";
+        });
+        broken = [
+          {
+            profileId: p.id,
+            cheatId: "no-reload",
+            name: "No Reload",
+            reason: "“No Reload” wasn't found in Game.exe. The game may have been updated since the trainer was made.",
+          },
+        ];
+        return {
+          table: mock.tableView(),
+          problems: [
+            "Infinite Gold: found again after a game update (86% alike). Switch it on, check it works in game, then press Keep.",
+            "No Reload: “No Reload” wasn't found in Game.exe. It couldn't be found again by comparing the code: The closest code matches only 52% of the old code.",
+          ],
+        };
+      }
       const table = mock.tableView();
       for (const c of p.cheats) {
         if (!table.some((e) => e.label === c.name)) mock.add(c.name, "0x7FF6A01A2B30", "patch", null, "90 90 90");
@@ -1008,6 +1077,13 @@ const aiMock = (() => {
         if (e && c.hotkey) mock.update(e.id, (x) => (x.hotkey = c.hotkey));
       }
       return { table: mock.tableView(), problems: [] };
+    },
+    broken: () => broken,
+    keep(entry: number) {
+      return mock.update(entry, (x) => {
+        x.repaired = null;
+        x.location = "Game.exe+0x1A3F10";
+      });
     },
     removeProfile(id: string) {
       const i = saved.findIndex((t) => t.id === id);

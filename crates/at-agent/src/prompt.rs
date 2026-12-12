@@ -3,6 +3,8 @@
 
 use at_core::engine::EngineKind;
 
+use at_core::profile::{Cheat, Implementation};
+
 use crate::tools::GameInfo;
 
 pub fn system(game: &GameInfo) -> String {
@@ -80,6 +82,64 @@ pub fn kickoff(goal: &str) -> String {
         "The player wants: {}\nStart by calling game_info.",
         goal.trim()
     )
+}
+
+/// The first message for repairing a saved code patch that wasn't found
+/// after a game update. `None` for other kinds of cheat.
+pub fn repair_kickoff(cheat: &Cheat) -> Option<String> {
+    let Implementation::AobPatch {
+        module,
+        pattern,
+        offset,
+        original,
+        patched,
+        repair,
+    } = &cheat.implementation
+    else {
+        return None;
+    };
+    let mut saved = vec![];
+    if !cheat.description.trim().is_empty() {
+        saved.push(format!("- What it does: {}", cheat.description.trim()));
+    }
+    match repair {
+        Some(r) => {
+            saved.push(format!(
+                "- Where it was: {module}+0x{:X} in the old build",
+                r.rva
+            ));
+            if !r.instruction.is_empty() {
+                saved.push(format!("- The instructions it patched: {}", r.instruction));
+            }
+            saved.push(format!(
+                "- The old code around it (?? = parts that change between builds; the patch starts at byte {}): {}",
+                r.context_at, r.context
+            ));
+        }
+        None => saved.push(format!("- Module: {module}")),
+    }
+    saved.push(format!(
+        "- Bytes it replaced: {original}; bytes written while on: {patched}"
+    ));
+    saved.push(format!("- Old signature: {pattern} (offset {offset})"));
+    Some(format!(
+        "The player's saved cheat “{name}” (id {id}) stopped working: the game was updated, and its code moved or changed, \
+so the trainer couldn't find it even by comparing the code. Find the same code in the new build and save the fixed cheat \
+in place of the old one.
+
+What was saved:
+{saved}
+
+1. aob_scan pieces of the old code in {module} (a few instructions at a time, with ?? for the parts that change) and \
+disassemble around each match to compare it with the old instructions.
+2. If nothing matches, find the value again with the scan route and use find_writers.
+3. Test with patch_code and ask the player to check in game.
+4. make_signature on the patched instruction, then save_cheat with the name “{name}” and replaces \"{id}\".
+Start by calling game_info.",
+        name = cheat.name,
+        id = cheat.id,
+        saved = saved.join("\n"),
+    ))
 }
 
 const ALL_ENGINES: [EngineKind; 11] = [
@@ -285,6 +345,44 @@ mod tests {
         assert!(!system(&unity).contains("# The script-engine route"));
         assert!(engine_notes("Godot 4.2").contains("godot_variant"));
         assert!(!system(&unity).contains("can't be saved yet"));
+    }
+
+    #[test]
+    fn repair_kickoff_carries_what_was_saved() {
+        let cheat = Cheat {
+            id: "infinite-gold".into(),
+            name: "Infinite gold".into(),
+            description: "Spending costs nothing.".into(),
+            hotkey: None,
+            implementation: Implementation::AobPatch {
+                module: "game.exe".into(),
+                pattern: "29 41 10 48 8B".into(),
+                offset: 0,
+                original: "29 41 10".into(),
+                patched: "90 90 90".into(),
+                repair: Some(at_core::profile::RepairInfo {
+                    rva: 0x1A2B,
+                    context: "48 89 5C 24 08 29 41 10".into(),
+                    context_at: 5,
+                    instruction: "sub [rcx+0x10], eax".into(),
+                }),
+            },
+        };
+        let text = repair_kickoff(&cheat).unwrap();
+        assert!(text.contains("game.exe+0x1A2B"));
+        assert!(text.contains("sub [rcx+0x10], eax"));
+        assert!(text.contains("replaces \"infinite-gold\""));
+        assert!(text.contains("Spending costs nothing."));
+        let other = Cheat {
+            implementation: Implementation::FindValue {
+                value_type: at_core::value::ValueType::I32,
+                encoding: Default::default(),
+                ask: "gold".into(),
+                value: None,
+            },
+            ..cheat
+        };
+        assert!(repair_kickoff(&other).is_none());
     }
 
     #[test]

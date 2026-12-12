@@ -49,6 +49,34 @@ pub(crate) struct Live {
     /// Saved cheats that aren't in the table: save edits, and values the
     /// player has to help find again.
     pending: Mutex<Pending>,
+    /// Code patches found again after a game update, waiting for the player
+    /// to check them and keep them.
+    pub(crate) repairs: Mutex<Vec<RepairPending>>,
+    /// Code patches that couldn't be found again; the AI may try.
+    pub(crate) broken: Mutex<Vec<BrokenCheat>>,
+}
+
+/// A saved code patch found in a new place after a game update. It is in
+/// the cheat table, but the saved trainer still has the old one until the
+/// player keeps it.
+#[derive(Clone)]
+pub(crate) struct RepairPending {
+    pub(crate) entry: u32,
+    pub(crate) profile_id: String,
+    pub(crate) cheat_id: String,
+    pub(crate) implementation: Implementation,
+    /// How alike the new code is to the old, in percent.
+    pub(crate) score: u32,
+}
+
+/// A saved code patch that wasn't found, even by comparing the code.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokenCheat {
+    profile_id: String,
+    cheat_id: String,
+    name: String,
+    reason: String,
 }
 
 #[derive(Default)]
@@ -133,6 +161,9 @@ pub struct EntryView {
     current: Option<String>,
     /// The value a saved cheat holds while on.
     held: Option<String>,
+    /// For a code patch found again after a game update: how alike the new
+    /// code is to the old, in percent, until the player keeps it.
+    repaired: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -252,6 +283,13 @@ impl Live {
             hotkey: e.hotkey.map(|h| h.into_string()),
             current,
             held,
+            repaired: self
+                .repairs
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|r| r.entry == e.id)
+                .map(|r| r.score),
         }
     }
 
@@ -283,6 +321,20 @@ impl Live {
         );
         names.dedup();
         Places::from_env(&game_dir, names)
+    }
+
+    /// Drop an entry's note, so it shows its location again.
+    pub(crate) fn forget_note(&self, id: u32) {
+        if let Some(e) = self
+            .table
+            .lock()
+            .unwrap()
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id)
+        {
+            e.note = None;
+        }
     }
 
     pub(crate) fn table_view(&self) -> Vec<EntryView> {
@@ -512,6 +564,8 @@ pub async fn attach_to_process(
             entries: Vec::new(),
         }),
         pending: Mutex::new(Pending::default()),
+        repairs: Mutex::new(Vec::new()),
+        broken: Mutex::new(Vec::new()),
     });
     let view = SessionView {
         info: live.session.info().clone(),
@@ -791,6 +845,7 @@ pub fn table_remove(
         let i = table.entries.iter().position(|e| e.id == id);
         i.map(|i| table.entries.remove(i))
     };
+    live.repairs.lock().unwrap().retain(|r| r.entry != id);
     if let Some(h) = removed.and_then(|e| e.hotkey) {
         let _ = app.global_shortcut().unregister(h);
     }
@@ -1028,8 +1083,48 @@ pub(crate) fn apply_profile(
             problems.push(format!("{}: {e}", cheat.name));
             continue;
         }
+        // A code patch the game update moved is looked for by comparing code.
+        let mut repaired = None;
         let found = match cheat.resolve(&live.session, &modules, &engines) {
-            Ok(r) => r,
+            Ok(r) => {
+                // Found as saved: no longer broken, if the AI just fixed it.
+                live.broken
+                    .lock()
+                    .unwrap()
+                    .retain(|b| b.profile_id != profile.id || b.cheat_id != cheat.id);
+                r
+            }
+            Err(e) if matches!(cheat.implementation, Implementation::AobPatch { .. }) => {
+                match find_again(live, &modules, &profile.id, cheat) {
+                    Ok((found, repair)) => {
+                        problems.push(format!(
+                            "{}: found again after a game update ({}% alike). Switch it on, check it works in game, then press Keep.",
+                            cheat.name, repair.score
+                        ));
+                        repaired = Some(repair);
+                        found
+                    }
+                    Err(why) => {
+                        problems.push(format!(
+                            "{}: {e} It couldn't be found again by comparing the code: {why}",
+                            cheat.name
+                        ));
+                        let mut broken = live.broken.lock().unwrap();
+                        if !broken
+                            .iter()
+                            .any(|b| b.profile_id == profile.id && b.cheat_id == cheat.id)
+                        {
+                            broken.push(BrokenCheat {
+                                profile_id: profile.id.clone(),
+                                cheat_id: cheat.id.clone(),
+                                name: cheat.name.clone(),
+                                reason: e,
+                            });
+                        }
+                        continue;
+                    }
+                }
+            }
             Err(e) => {
                 problems.push(format!("{}: {e}", cheat.name));
                 continue;
@@ -1050,6 +1145,7 @@ pub(crate) fn apply_profile(
                     Implementation::UnityMethod { class, method, .. } => {
                         Some(format!("{class}.{method}"))
                     }
+                    _ if repaired.is_some() => Some("Found again after a game update".into()),
                     _ => None,
                 };
                 add_entry_at(
@@ -1105,6 +1201,10 @@ pub(crate) fn apply_profile(
                 )
             }
         };
+        if let Some(mut r) = repaired {
+            r.entry = id;
+            live.repairs.lock().unwrap().push(r);
+        }
         if let Some(h) = cheat.hotkey.clone().filter(|h| !h.trim().is_empty())
             && let Err(e) = set_hotkey(app, live, id, Some(h))
         {
@@ -1112,6 +1212,33 @@ pub(crate) fn apply_profile(
         }
     }
     problems
+}
+
+/// Look for a code patch that no longer matches in a new place, and check
+/// the new cheat resolves there.
+fn find_again(
+    live: &Live,
+    modules: &[Module],
+    profile_id: &str,
+    cheat: &Cheat,
+) -> Res<(Resolved, RepairPending)> {
+    let arch = live.session.info().arch.clone();
+    let found = at_core::repair::find_again(&live.session, modules, &cheat.implementation, &arch)?;
+    let new = Cheat {
+        implementation: found.implementation.clone(),
+        ..cheat.clone()
+    };
+    let resolved = new.resolve(&live.session, modules, &Engines::default())?;
+    Ok((
+        resolved,
+        RepairPending {
+            entry: 0,
+            profile_id: profile_id.to_string(),
+            cheat_id: cheat.id.clone(),
+            implementation: found.implementation,
+            score: found.score,
+        },
+    ))
 }
 
 // ---------- save edits and values to find again ----------
