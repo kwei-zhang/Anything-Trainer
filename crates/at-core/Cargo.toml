@@ -15,6 +15,7 @@ flate2 = "1.1"
 iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "intel", "instr_info", "encoder", "block_encoder", "code_asm"] }
 memchr = "2.8.4"
 pelite = "0.10.0"
+quick-xml = "0.42.0"
 rayon = "1.12.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls", "charset", "http2", "system-proxy"] }
 serde = { workspace = true, features = ["derive"] }

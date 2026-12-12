@@ -1,7 +1,7 @@
 // Calls into the Rust core. Outside the desktop app (plain `npm run dev` in a
 // browser) the calls return mock data, so the UI can be worked on anywhere.
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 
 export interface AppInfo {
   version: string;
@@ -598,6 +598,55 @@ export const repairs = {
   keep: (entry: number) => call<EntryView[]>("repair_keep", { entry }, () => aiMock.keep(entry)),
 };
 
+/** A cheat as saved in a trainer. Its implementation is passed back untouched. */
+export interface TrainerCheat {
+  id: string;
+  name: string;
+  description: string;
+  hotkey: string | null;
+  implementation: { type: string } & Record<string, unknown>;
+}
+
+/** A cheat read from a Cheat Engine table, with what it changes. */
+export interface CtFound {
+  cheat: TrainerCheat;
+  detail: string;
+}
+
+/** A table entry that didn't become a cheat, or a cheat a table can't hold. */
+export interface CtSkipped {
+  name: string;
+  reason: string;
+}
+
+export interface CtImport {
+  found: CtFound[];
+  skipped: CtSkipped[];
+}
+
+const CT_FILTERS = [{ name: "Cheat Engine Table", extensions: ["CT", "ct"] }];
+
+/** Ask for a Cheat Engine table to open. Returns null when the user cancels. */
+export async function chooseCheatTable(): Promise<string | null> {
+  if (!inDesktopApp) return "C:\\Users\\Player\\Downloads\\Hollow Knight.CT";
+  const picked = await open({ multiple: false, directory: false, filters: CT_FILTERS, title: "Import Cheat Engine Table" });
+  return typeof picked === "string" ? picked : null;
+}
+
+/** Ask where to save a Cheat Engine table. Returns null when the user cancels. */
+export async function chooseCheatTableDestination(game: string): Promise<string | null> {
+  if (!inDesktopApp) return `C:\\Users\\Player\\Documents\\${game}.CT`;
+  const name = game.replace(/[\\/:*?"<>|]/g, "").trim() || "Trainer";
+  return save({ defaultPath: `${name}.CT`, filters: CT_FILTERS, title: "Export Cheat Engine Table" });
+}
+
+/** Cheat Engine tables. Nothing in a table is ever run. */
+export const cheatTables = {
+  read: (path: string) => call<CtImport>("ct_read", { path }, () => ctMock.read()),
+  add: (cheats: TrainerCheat[]) => call<ApplyView>("ct_add", { cheats }, () => ctMock.add(cheats)),
+  export: (path: string) => call<CtSkipped[]>("ct_export", { path }, () => ctMock.export()),
+};
+
 export const profiles = {
   list: () => call<SavedTrainer[]>("profiles_list", {}, () => aiMock.profiles()),
   apply: (id: string) => call<ApplyView>("profile_apply", { id }, () => aiMock.apply(id)),
@@ -1088,6 +1137,66 @@ const aiMock = (() => {
     removeProfile(id: string) {
       const i = saved.findIndex((t) => t.id === id);
       if (i >= 0) saved.splice(i, 1);
+    },
+  };
+})();
+
+// ---------- Browser-preview Cheat Engine tables ----------
+
+const ctMock = (() => {
+  const value = (name: string, detail: string, type: string, offsets: number[], hotkey: string | null = null): CtFound => ({
+    cheat: {
+      id: "",
+      name,
+      description: "",
+      hotkey,
+      implementation: { type: "pointer_value", module: "Game.exe", offset: 0x1a2b30, offsets, valueType: type, value: null },
+    },
+    detail,
+  });
+  const patch = (name: string, n: number, hotkey: string | null = null): CtFound => ({
+    cheat: {
+      id: "",
+      name,
+      description: "",
+      hotkey,
+      implementation: { type: "aob_patch", module: "Game.exe", pattern: "29 41 10", offset: 0, original: "29 41 10", patched: "90 90 90" },
+    },
+    detail: `Changes ${n} bytes of code in Game.exe`,
+  });
+  return {
+    read(): CtImport {
+      if (!mock.session) throw "Attach to the game first.";
+      return {
+        found: [
+          value("Player / Health", "Float at [[Game.exe+0x1A2B30]+0x28]+0x10", "f32", [0x28, 0x10]),
+          value("Player / Gold", "Int32 at Game.exe+0x1A2C00", "i32", [], "Ctrl+F1"),
+          patch("Infinite Ammo", 3, "Alt+Numpad1"),
+          patch("No Cooldown", 3),
+        ],
+        skipped: [
+          { name: "God Mode", reason: "It uses a code cave (alloc), which isn't supported." },
+          { name: "Teleport", reason: "It runs Lua, which is never run." },
+          { name: "Old Address", reason: "It has a fixed address, which changes every time the game starts." },
+        ],
+      };
+    },
+    add(cheats: TrainerCheat[]): ApplyView {
+      if (cheats.length === 0) throw "Pick at least one cheat to add.";
+      for (const c of cheats) {
+        const impl = c.implementation;
+        const table =
+          impl.type === "pointer_value"
+            ? mock.add(c.name, "0x1E4A2C40", "value", impl.valueType as ValueType, null)
+            : mock.add(c.name, "0x7FF6A01A2B30", "patch", null, "90 90 90");
+        const e = table[table.length - 1];
+        if (c.hotkey) mock.update(e.id, (x) => (x.hotkey = c.hotkey));
+      }
+      return { table: mock.tableView(), problems: [] };
+    },
+    export(): CtSkipped[] {
+      if (!mock.session) throw "Attach to the game first.";
+      return [{ name: "Unlimited Stamina", reason: "It's found by name through the game's Unity runtime, which a table can't do." }];
     },
   };
 })();
